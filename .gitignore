@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+logs/
+data/
+captures/
+saved_sets/
+config.json.broken
+*.tmp
