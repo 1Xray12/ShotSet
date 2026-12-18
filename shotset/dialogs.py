@@ -112,24 +112,41 @@ class SettingsWindow(ModalBase):
         self.theme_var = StringVar(
             value=THEME_NAMES.get(self.cfg.theme, THEME_NAMES[THEME_ORDER[0]])
         )
-        theme_values = [THEME_NAMES[key] for key in THEME_ORDER]
-        ctk.CTkSegmentedButton(
-            look,
-            values=theme_values,
-            variable=self.theme_var,
-            font=font(10),
-            height=32,
-            selected_color=COLORS["accent"],
-            selected_hover_color=COLORS["accent_hover"],
-            unselected_color=COLORS["button"],
-            unselected_hover_color=COLORS["button_hover"],
-        ).grid(row=2, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 6))
+        # Восемь тем не помещаются в одну строку segmented-кнопки, поэтому
+        # рисуем сетку 4×2: выбранная тема выделяется цветом акцента.
+        theme_grid = ctk.CTkFrame(look, fg_color="transparent")
+        theme_grid.grid(row=2, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 6))
+        for col in range(4):
+            theme_grid.grid_columnconfigure(col, weight=1, uniform="themes")
+        self._theme_chips: dict[str, ctk.CTkButton] = {}
+        for idx, key in enumerate(THEME_ORDER):
+            label = THEME_NAMES[key]
+            chip = ctk.CTkButton(
+                theme_grid,
+                text=label,
+                command=lambda k=key: self._select_theme(k),
+                height=32,
+                corner_radius=8,
+                font=font(10),
+                border_width=1,
+                border_color=COLORS["stroke"],
+            )
+            chip.grid(
+                row=idx // 4,
+                column=idx % 4,
+                sticky="ew",
+                padx=(0 if idx % 4 == 0 else 4, 0),
+                pady=(0 if idx < 4 else 4, 0),
+            )
+            self._theme_chips[key] = chip
+        self._sync_theme_chips()
         ctk.CTkLabel(
             look,
             text="Синяя — классическая тёмно-синяя, Графит — нейтральный серый с голубым "
             "акцентом, Аметист — тёмно-фиолетовая, Изумруд — тёмно-зелёная, Закат — тёплая "
-            "тёмная с оранжевым акцентом, Новогодняя — хвойно-зелёная с золотым акцентом. "
-            "Тема применится после нажатия «Сохранить».",
+            "тёмная с оранжевым акцентом, Новогодняя — хвойно-зелёная с золотым акцентом, "
+            "Красно-чёрная — чёрный фон с красными кнопками, Бирюзовая — бирюзовый фон "
+            "с белыми кнопками. Тема применится после нажатия «Сохранить».",
             font=font(9),
             text_color=COLORS["muted_dark"],
             justify="left",
@@ -183,10 +200,11 @@ class SettingsWindow(ModalBase):
             font=font(10),
             height=30,
             width=176,
-            selected_color=COLORS["accent"],
-            selected_hover_color=COLORS["accent_hover"],
-            unselected_color=COLORS["button"],
-            unselected_hover_color=COLORS["button_hover"],
+            selected_color=COLORS["seg_selected"],
+            selected_hover_color=COLORS["seg_selected_hover"],
+            unselected_color=COLORS["seg_unselected"],
+            unselected_hover_color=COLORS["seg_unselected_hover"],
+            text_color=COLORS["seg_text"],
         )
         fmt.grid(row=1, column=1, sticky="e", padx=16, pady=(2, 6))
 
@@ -235,10 +253,11 @@ class SettingsWindow(ModalBase):
             font=font(10),
             height=30,
             width=268,
-            selected_color=COLORS["accent"],
-            selected_hover_color=COLORS["accent_hover"],
-            unselected_color=COLORS["button"],
-            unselected_hover_color=COLORS["button_hover"],
+            selected_color=COLORS["seg_selected"],
+            selected_hover_color=COLORS["seg_selected_hover"],
+            unselected_color=COLORS["seg_unselected"],
+            unselected_hover_color=COLORS["seg_unselected_hover"],
+            text_color=COLORS["seg_text"],
         ).grid(row=5, column=1, sticky="e", padx=16, pady=(4, 12))
 
         self._label(shot, "Звук снимка и архивации").grid(
@@ -253,9 +272,10 @@ class SettingsWindow(ModalBase):
             offvalue=False,
             font=font(10),
             text_color=COLORS["muted"],
+            fg_color=COLORS["switch_track"],
             progress_color=COLORS["accent"],
-            button_color=COLORS["text"],
-            button_hover_color=COLORS["text"],
+            button_color=COLORS["switch_knob"],
+            button_hover_color=COLORS["switch_knob"],
         ).grid(row=6, column=1, sticky="e", padx=16, pady=(0, 6))
 
         self._label(shot, "Громкость щелчка").grid(
@@ -378,10 +398,11 @@ class SettingsWindow(ModalBase):
             command=self._on_provider_change,
             font=font(10),
             height=30,
-            selected_color=COLORS["accent"],
-            selected_hover_color=COLORS["accent_hover"],
-            unselected_color=COLORS["button"],
-            unselected_hover_color=COLORS["button_hover"],
+            selected_color=COLORS["seg_selected"],
+            selected_hover_color=COLORS["seg_selected_hover"],
+            unselected_color=COLORS["seg_unselected"],
+            unselected_hover_color=COLORS["seg_unselected_hover"],
+            text_color=COLORS["seg_text"],
         ).grid(row=2, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 8))
 
         self._label(upload, "Imgur Client-ID").grid(
@@ -395,6 +416,7 @@ class SettingsWindow(ModalBase):
             fg_color=COLORS["input"],
             border_color=COLORS["stroke"],
             text_color=COLORS["text"],
+            placeholder_text_color=COLORS["placeholder"],
         )
         self.client_entry.grid(row=3, column=1, sticky="e", padx=16, pady=(4, 6), ipadx=8)
         if self.cfg.imgur_client_id:
@@ -434,9 +456,10 @@ class SettingsWindow(ModalBase):
             offvalue=False,
             font=font(10),
             text_color=COLORS["muted"],
+            fg_color=COLORS["switch_track"],
             progress_color=COLORS["accent"],
-            button_color=COLORS["text"],
-            button_hover_color=COLORS["text"],
+            button_color=COLORS["switch_knob"],
+            button_hover_color=COLORS["switch_knob"],
         ).grid(row=6, column=1, sticky="e", padx=16, pady=(6, 2))
         ctk.CTkLabel(
             upload,
@@ -555,6 +578,10 @@ class SettingsWindow(ModalBase):
             fg_color=COLORS["button"],
             button_color=COLORS["button_hover"],
             button_hover_color=COLORS["stroke"],
+            text_color=COLORS["text"],
+            dropdown_fg_color=COLORS["card"],
+            dropdown_hover_color=COLORS["button_hover"],
+            dropdown_text_color=COLORS["text"],
         ).grid(row=1, column=1, sticky="e", padx=16, pady=(2, 12))
         ctk.CTkLabel(
             other,
@@ -592,14 +619,32 @@ class SettingsWindow(ModalBase):
             width=128,
             height=34,
             corner_radius=9,
-            fg_color=COLORS["accent"],
-            hover_color=COLORS["accent_hover"],
-            text_color=COLORS["on_accent"],
+            fg_color=COLORS["primary"],
+            hover_color=COLORS["primary_hover"],
+            text_color=COLORS["on_primary"],
             font=font(11, "bold"),
         ).grid(row=0, column=2, padx=(0, 16), pady=12)
         self._on_format_change(self.format_var.get())
 
     # -- widgets --
+
+    def _select_theme(self, key: str) -> None:
+        self.theme_var.set(THEME_NAMES.get(key, THEME_NAMES[THEME_ORDER[0]]))
+        self._sync_theme_chips()
+
+    def _sync_theme_chips(self) -> None:
+        current = self.theme_var.get()
+        for key, chip in getattr(self, "_theme_chips", {}).items():
+            selected = THEME_NAMES.get(key) == current
+            try:
+                chip.configure(
+                    fg_color=COLORS["accent"] if selected else COLORS["button"],
+                    hover_color=COLORS["accent_hover"] if selected else COLORS["button_hover"],
+                    text_color=COLORS["on_accent"] if selected else COLORS["text"],
+                    border_color=COLORS["accent"] if selected else COLORS["stroke"],
+                )
+            except Exception:
+                pass
 
     def _section(self, parent, title: str) -> ctk.CTkFrame:
         section = ctk.CTkFrame(
@@ -990,9 +1035,9 @@ class AddFramesDialog(ModalBase):
             width=140,
             height=32,
             corner_radius=8,
-            fg_color=COLORS["accent"],
-            hover_color=COLORS["accent_hover"],
-            text_color=COLORS["on_accent"],
+            fg_color=COLORS["primary"],
+            hover_color=COLORS["primary_hover"],
+            text_color=COLORS["on_primary"],
             font=font(10, "bold"),
         )
         self.add_btn.grid(row=0, column=2, padx=(0, 16), pady=12)

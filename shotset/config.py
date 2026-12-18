@@ -214,7 +214,7 @@ PROVIDERS = ("pixhost", "fastpic", "imgbox", "catbox", "imgur")
 
 @dataclass
 class AppConfig:
-    theme: str = DEFAULT_THEME  # midnight | graphite | amethyst | emerald | sunset | newyear
+    theme: str = DEFAULT_THEME  # midnight | graphite | amethyst | emerald | sunset | newyear | redblack | turquoise
     capture_hotkey: str = "F8"
     group_hotkey: str = "F9"
     toggle_hotkey: str = "F10"

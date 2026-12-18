@@ -169,6 +169,7 @@ class TemplatesView(ctk.CTkFrame):
             fg_color=COLORS["input"],
             border_color=COLORS["stroke"],
             text_color=COLORS["text"],
+            placeholder_text_color=COLORS["placeholder"],
             justify="center",
         )
         self.timer_entry.pack(side="left")
@@ -443,6 +444,7 @@ class TemplatesView(ctk.CTkFrame):
             fg_color=COLORS["input"],
             border_color=COLORS["stroke"],
             text_color=COLORS["text"],
+            placeholder_text_color=COLORS["placeholder"],
         )
         self.title_entry.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 6))
 
@@ -469,6 +471,7 @@ class TemplatesView(ctk.CTkFrame):
             fg_color=COLORS["input"],
             border_color=COLORS["stroke"],
             text_color=COLORS["text"],
+            placeholder_text_color=COLORS["placeholder"],
         )
         self.group_entry.grid(row=1, column=0, sticky="ew", pady=(2, 0))
 
@@ -567,9 +570,9 @@ class TemplatesView(ctk.CTkFrame):
             height=32,
             width=150,
             corner_radius=9,
-            fg_color=COLORS["accent"],
-            hover_color=COLORS["accent_hover"],
-            text_color=COLORS["on_accent"],
+            fg_color=COLORS["primary"],
+            hover_color=COLORS["primary_hover"],
+            text_color=COLORS["on_primary"],
             font=font(10, "bold"),
         )
         self.save_btn.pack(side="left")

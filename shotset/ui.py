@@ -54,7 +54,7 @@ from .widgets import FlatButton, MiniCheck
 
 log = logging.getLogger(__name__)
 
-APP_VERSION = "3.0"
+APP_VERSION = "3.1"
 SIDEBAR_WIDTH = 258
 BUFFER_COLS = 4
 DETAIL_COLS = 3
@@ -425,9 +425,9 @@ class ShotSetApp(ctk.CTk):
             command=self.start_capture,
             height=46,
             corner_radius=12,
-            fg_color=COLORS["accent"],
-            hover_color=COLORS["accent_hover"],
-            text_color=COLORS["on_accent"],
+            fg_color=COLORS["primary"],
+            hover_color=COLORS["primary_hover"],
+            text_color=COLORS["on_primary"],
             font=font(14, "bold"),
             anchor="w",
         )
@@ -843,9 +843,9 @@ class ShotSetApp(ctk.CTk):
                 height=38,
                 width=190,
                 corner_radius=10,
-                fg_color=COLORS["accent"],
-                hover_color=COLORS["accent_hover"],
-                text_color=COLORS["on_accent"],
+                fg_color=COLORS["primary"],
+                hover_color=COLORS["primary_hover"],
+                text_color=COLORS["on_primary"],
                 font=font(12, "bold"),
             ).pack(pady=(0, 28))
         else:
@@ -1117,9 +1117,9 @@ class ShotSetApp(ctk.CTk):
             width=118,
             height=30,
             corner_radius=8,
-            fg_color=COLORS["accent"],
-            hover_color=COLORS["accent_hover"],
-            text_color=COLORS["on_accent"],
+            fg_color=COLORS["primary"],
+            hover_color=COLORS["primary_hover"],
+            text_color=COLORS["on_primary"],
             font=font(10, "bold"),
         ).grid(row=0, column=3, sticky="e")
 
@@ -1521,9 +1521,9 @@ class ShotSetApp(ctk.CTk):
             height=34,
             width=148,
             corner_radius=9,
-            fg_color=COLORS["accent"],
-            hover_color=COLORS["accent_hover"],
-            text_color=COLORS["on_accent"],
+            fg_color=COLORS["primary"],
+            hover_color=COLORS["primary_hover"],
+            text_color=COLORS["on_primary"],
             font=font(11, "bold"),
             state="disabled" if uploading or not frame_set.frames else "normal",
         )
