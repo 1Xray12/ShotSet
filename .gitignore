@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.pyo
+logs/
+data/
+captures/
+saved_sets/
+config.json
+config.json.broken
+*.tmp
+.venv/
+venv/
+build/
+dist/
+*.spec
