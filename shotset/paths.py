@@ -17,6 +17,7 @@ class AppPaths:
     saved_dir: Path
     thumbs_dir: Path
     library_file: Path
+    templates_file: Path
     log_dir: Path
 
     @property
@@ -51,6 +52,7 @@ def build_paths(root_override: str | Path | None = None) -> AppPaths:
         saved_dir=root / "saved_sets",
         thumbs_dir=data_dir / "thumbs",
         library_file=data_dir / "library.json",
+        templates_file=data_dir / "templates.json",
         log_dir=root / "logs",
     )
 

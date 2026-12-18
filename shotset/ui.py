@@ -16,10 +16,11 @@ import customtkinter as ctk
 from PIL import Image, ImageTk
 
 from .capture import CaptureService
-from .clipboard import copy_text_windows
-from .config import AppConfig, load_config, normalize_hotkey, save_config
+from .clipboard import copy_text_windows, send_ctrl_v
+from .config import AppConfig, load_config, normalize_hotkey, parse_hotkey, save_config
 from .fastscroll import FastScrollFrame
 from .hotkeys import GlobalHotkeyListener, HotkeyBinding
+from .overlay import OverlayNotifier
 from .paths import (
     AppPaths,
     ensure_photos_ready,
@@ -27,6 +28,8 @@ from .paths import (
     with_photos_root,
 )
 from .sounds import play_sound, sounds_cache_dir
+from .templates import TextTemplate, TemplateStore, collect_hotkeys
+from .templates_ui import TemplatesView
 from .storage import (
     Frame,
     FrameSet,
@@ -51,7 +54,7 @@ from .widgets import FlatButton, MiniCheck
 
 log = logging.getLogger(__name__)
 
-APP_VERSION = "2.1"
+APP_VERSION = "3.0"
 SIDEBAR_WIDTH = 258
 BUFFER_COLS = 4
 DETAIL_COLS = 3
@@ -97,7 +100,9 @@ class ShotSetApp(ctk.CTk):
         log.info("Папка фото: %s", prepared.photos_root)
         self.thumbs = ThumbnailCache(prepared)
         self.library = Library(prepared)
+        self.templates_store = TemplateStore(prepared.templates_file)
         self.capture_service = CaptureService(prepared, self.thumbs)
+        self._overlay = OverlayNotifier(self)
         self.events: queue.Queue = queue.Queue()
         self.current_set_id: str | None = None
         self.buffer_selection: set[str] = set()
@@ -147,6 +152,20 @@ class ShotSetApp(ctk.CTk):
         self._detail_frames_rendered = 0
         self._detail_more_row = 0
         self._buffer_select_all_btn = None
+        # Вкладки: «Скриншоты» (текущий функционал) и «Текстовые шаблоны / Бинды».
+        self._active_tab = "screenshots"
+        self._tabbar = None
+        self._tab_buttons: dict[str, ctk.CTkButton] = {}
+        self._templates_count_label: tk.Label | None = None
+        self._templates_view: TemplatesView | None = None
+        # Глобальные хоткеи шаблонов и их таймер/вставка Ctrl+V.
+        self._template_recording = False
+        self._template_hotkey_warnings: list[str] = []
+        self._template_timer_job = None
+        self._template_timer_deadline: float | None = None
+        self._template_timer_title = ""
+        self._template_paste_job = None
+        self._closing = False
 
         self.title("ShotSet — игровые отчёты")
         self.minsize(1020, 660)
@@ -165,6 +184,8 @@ class ShotSetApp(ctk.CTk):
             self.set_status(self._photos_warning, "warning")
         elif self.library.load_warning:
             self.set_status(self.library.load_warning, "error")
+        elif self.templates_store.load_warning:
+            self.set_status(self.templates_store.load_warning, "error")
         else:
             self.set_status(
                 f"Готово. {self.config.capture_hotkey} — снять экран, "
@@ -210,12 +231,150 @@ class ShotSetApp(ctk.CTk):
         self.sidebar.grid_propagate(False)
         self.main = ctk.CTkFrame(self, corner_radius=0, fg_color=COLORS["bg"])
         self.main.grid(row=0, column=1, sticky="nsew")
-        self.main.grid_rowconfigure(0, weight=1)
+        # Строка 0 — панель вкладок, строка 1 — содержимое, строка 2 — футер.
+        self.main.grid_rowconfigure(1, weight=1)
         self.main.grid_columnconfigure(0, weight=1)
+        self._templates_view = None
+        self._build_tabbar()
         self.content = ctk.CTkFrame(self.main, corner_radius=0, fg_color="transparent")
-        self.content.grid(row=0, column=0, sticky="nsew")
+        self.content.grid(row=1, column=0, sticky="nsew")
         self.content.grid_rowconfigure(0, weight=1)
         self.content.grid_columnconfigure(0, weight=1)
+        self.templates_container = ctk.CTkFrame(
+            self.main, corner_radius=0, fg_color=COLORS["bg"]
+        )
+        self.templates_container.grid(row=1, column=0, sticky="nsew")
+        self.templates_container.grid_rowconfigure(0, weight=1)
+        self.templates_container.grid_columnconfigure(0, weight=1)
+        if self._active_tab == "templates":
+            self.content.grid_remove()
+            self._ensure_templates_view()
+        else:
+            self.templates_container.grid_remove()
+
+    def _build_tabbar(self) -> None:
+        bar_bg = COLORS["bg"]
+        bar = tk.Frame(self.main, bg=bar_bg)
+        bar.grid(row=0, column=0, sticky="ew")
+        bar.grid_columnconfigure(0, weight=1)
+        inner = tk.Frame(bar, bg=bar_bg)
+        inner.grid(row=0, column=0, sticky="ew")
+        inner.grid_columnconfigure(2, weight=1)
+        self._tabbar = bar
+        self._tab_buttons = {}
+        tabs = (
+            ("screenshots", "Скриншоты", 126),
+            ("templates", "Текстовые шаблоны / Бинды", 214),
+        )
+        for col, (key, label, width) in enumerate(tabs):
+            btn = ctk.CTkButton(
+                inner,
+                text=label,
+                command=lambda k=key: self.switch_tab(k),
+                height=34,
+                width=width,
+                corner_radius=9,
+                fg_color="transparent",
+                hover_color=COLORS["button"],
+                text_color=COLORS["muted"],
+                font=font(11, "bold"),
+            )
+            btn.grid(row=0, column=col, sticky="w", padx=(22 if col == 0 else 6, 0), pady=8)
+            self._tab_buttons[key] = btn
+        self._templates_count_label = tk.Label(
+            inner,
+            text="",
+            bg=bar_bg,
+            fg=COLORS["muted_dark"],
+            font=font(9),
+            anchor="e",
+        )
+        self._templates_count_label.grid(row=0, column=2, sticky="e", padx=(8, 24))
+        tk.Frame(bar, bg=COLORS["footer_border"], height=1).grid(
+            row=1, column=0, sticky="ew"
+        )
+        self._style_tabs()
+        self._update_tab_info()
+
+    def _style_tabs(self) -> None:
+        for key, btn in self._tab_buttons.items():
+            active = key == self._active_tab
+            try:
+                btn.configure(
+                    fg_color=COLORS["accent_soft"] if active else "transparent",
+                    text_color=COLORS["accent"] if active else COLORS["muted"],
+                    hover_color=COLORS["button_hover"] if active else COLORS["button"],
+                )
+            except Exception:
+                pass
+
+    def _update_tab_info(self) -> None:
+        label = self._templates_count_label
+        if label is None:
+            return
+        try:
+            if not label.winfo_exists():
+                return
+            store = self.templates_store
+            count = len(store.templates)
+            active = store.active_template()
+            if active is not None:
+                idx = store.index_of(active.id)
+                title = active.title
+                if len(title) > 34:
+                    title = title[:33] + "…"
+                if store.active_category:
+                    pos, total = self._template_position(idx)
+                    text = (
+                        f"Шаблонов: {count}  •  «{store.active_category}» "
+                        f"[{pos}/{total}]: {title}"
+                    )
+                else:
+                    text = f"Шаблонов: {count}  •  активный [{idx + 1}/{count}]: {title}"
+            else:
+                text = "Шаблонов: 0"
+            label.configure(text=text)
+        except Exception:
+            pass
+
+    def _ensure_templates_view(self) -> TemplatesView | None:
+        view = self._templates_view
+        if view is not None:
+            try:
+                if view.winfo_exists():
+                    return view
+            except Exception:
+                pass
+        try:
+            view = TemplatesView(self.templates_container, self)
+            view.grid(row=0, column=0, sticky="nsew")
+            self._templates_view = view
+            return view
+        except Exception:
+            log.exception("Не удалось построить вкладку шаблонов")
+            self._templates_view = None
+            return None
+
+    def switch_tab(self, tab: str) -> None:
+        if tab not in ("screenshots", "templates"):
+            return
+        self._active_tab = tab
+        try:
+            if tab == "templates":
+                self.content.grid_remove()
+                self.templates_container.grid()
+                view = self._ensure_templates_view()
+                if view is not None:
+                    view.on_shown()
+                self._update_tab_info()
+            else:
+                self.templates_container.grid_remove()
+                self.content.grid()
+                if self._content_dirty:
+                    self._flush_pending_content()
+        except Exception:
+            log.exception("Не удалось переключить вкладку")
+        self._style_tabs()
 
     def _build_sidebar(self) -> None:
         pad = 18
@@ -385,7 +544,7 @@ class ShotSetApp(ctk.CTk):
             border_width=1,
             border_color=COLORS["footer_border"],
         )
-        footer.grid(row=1, column=0, sticky="ew")
+        footer.grid(row=2, column=0, sticky="ew")
         footer.grid_columnconfigure(1, weight=1)
         self.status_dot = ctk.CTkLabel(
             footer, text="●", font=font(11), text_color=COLORS["muted"], width=22
@@ -2092,6 +2251,323 @@ class ShotSetApp(ctk.CTk):
             log.exception("Ошибка буфера обмена Tk")
             return False
 
+    # ------------------------------------------------------------------ templates
+
+    def _template_position(self, index: int) -> tuple[int, int]:
+        """Позиция шаблона (1-based) и размер списка внутри выбранной категории."""
+        store = self.templates_store
+        indices = store.filtered_indices()
+        if index in indices:
+            return indices.index(index) + 1, len(indices)
+        count = len(store.templates)
+        return (index + 1 if 0 <= index < count else 0), count
+
+    def _template_refresh_view(self, rebuild: bool = False) -> None:
+        self._update_tab_info()
+        view = self._templates_view
+        if view is None:
+            return
+        try:
+            if not view.winfo_exists():
+                return
+            if rebuild:
+                view.refresh_list()
+            else:
+                view.highlight_active()
+                view.refresh_timer_status()
+        except Exception:
+            log.debug("Не удалось обновить вкладку шаблонов", exc_info=True)
+
+    def _template_overlay(
+        self, text: str, kind: str = "info", duration_ms: int = 1700
+    ) -> None:
+        overlay = getattr(self, "_overlay", None)
+        if overlay is None:
+            return
+        try:
+            overlay.show(text, duration_ms=duration_ms, kind=kind)
+        except Exception:
+            log.debug("Не удалось показать оверлей", exc_info=True)
+
+    def _template_play_switch_sound(self) -> None:
+        try:
+            play_sound(
+                "capture",
+                self.paths.assets_dir,
+                self.config.sounds_enabled and self.templates_store.settings.switch_sound,
+                55,
+                sounds_cache_dir(self.paths.data_dir),
+            )
+        except Exception:
+            log.debug("Не удалось воспроизвести звук переключения", exc_info=True)
+
+    def _template_play_timer_sound(self) -> None:
+        try:
+            play_sound(
+                "archive",
+                self.paths.assets_dir,
+                self.config.sounds_enabled,
+                self.config.archive_sound_volume,
+                sounds_cache_dir(self.paths.data_dir),
+            )
+        except Exception:
+            log.debug("Не удалось воспроизвести звук таймера", exc_info=True)
+
+    def _template_notify_switch(self, tpl: TextTemplate, index: int) -> None:
+        pos, total = self._template_position(index)
+        self._template_overlay(
+            f"[{pos}/{total}] {tpl.title}", kind="info", duration_ms=1700
+        )
+        if self.templates_store.settings.switch_sound:
+            self._template_play_switch_sound()
+
+    def _template_hotkey_step(self, delta: int) -> None:
+        store = self.templates_store
+        if not store.templates:
+            self.set_status(
+                "Нет шаблонов. Добавьте шаблон на вкладке «Текстовые шаблоны / Бинды».",
+                "warning",
+            )
+            self._template_overlay("Шаблонов пока нет", kind="warning")
+            return
+        indices = store.filtered_indices()
+        result = store.step_active(delta, indices=indices)
+        if result is None:
+            return
+        index, tpl = result
+        self._template_refresh_view()
+        self._template_notify_switch(tpl, index)
+        pos, total = self._template_position(index)
+        category = store.active_category
+        prefix = f"Категория «{category}» — " if category else ""
+        self.set_status(
+            f"{prefix}активный шаблон [{pos}/{total}]: {tpl.title}", "info"
+        )
+
+    def _template_hotkey_category(self, delta: int = 1) -> None:
+        """Переключить выбранную категорию по кругу и обновить список/оверлей."""
+        store = self.templates_store
+        if not store.templates:
+            self.set_status(
+                "Нет шаблонов. Добавьте шаблон на вкладке «Текстовые шаблоны / Бинды».",
+                "warning",
+            )
+            self._template_overlay("Шаблонов пока нет", kind="warning")
+            return
+        result = store.cycle_category(delta)
+        if result is None:
+            self.set_status(
+                "Категорий пока нет — все шаблоны без категории. Укажите категорию в редакторе.",
+                "info",
+            )
+            self._template_overlay("Категорий пока нет", kind="info")
+            return
+        category, _indices = result
+        self._template_refresh_view(rebuild=True)
+        category_label = category or "Все категории"
+        active = store.active_template()
+        if active is not None:
+            idx = store.index_of(active.id)
+            pos, total = self._template_position(idx)
+            self._template_overlay(
+                f"Категория: {category_label}  •  [{pos}/{total}] {active.title}",
+                kind="info",
+                duration_ms=1700,
+            )
+            self.set_status(
+                f"Категория: {category_label} [{pos}/{total}] {active.title}.", "info"
+            )
+        else:
+            self._template_overlay(f"Категория: {category_label}", kind="info")
+            self.set_status(f"Категория: {category_label}.", "info")
+        self._template_play_switch_sound()
+
+    def _template_hotkey_use(self) -> None:
+        store = self.templates_store
+        tpl = store.active_template()
+        if tpl is None:
+            self.set_status(
+                "Нет шаблонов. Добавьте шаблон на вкладке «Текстовые шаблоны / Бинды».",
+                "warning",
+            )
+            self._template_overlay("Шаблонов пока нет", kind="warning")
+            return
+        index = store.index_of(tpl.id)
+        self._template_apply(tpl, index=index, auto_advance=True)
+
+    def _template_hotkey_item(self, template_id: str) -> None:
+        store = self.templates_store
+        index = store.index_of(template_id)
+        if index < 0:
+            return
+        tpl = store.templates[index]
+        old_index = store.active_index
+        old_category = store.active_category
+        # Если выбрана конкретная категория, а личная клавиша принадлежит шаблону
+        # из другой категории, переключаем фильтр на категорию этого шаблона.
+        if old_category and (tpl.group or "").strip() != old_category:
+            store.set_category((tpl.group or "").strip())
+        if index != store.active_index:
+            store.set_active(index)
+        category_changed = store.active_category != old_category
+        active_changed = index != old_index
+        self._template_refresh_view(rebuild=category_changed)
+        if active_changed and store.settings.switch_sound:
+            self._template_play_switch_sound()
+        self._template_apply(tpl, index=index, auto_advance=False)
+
+    def _template_apply(
+        self, tpl: TextTemplate, *, index: int, auto_advance: bool
+    ) -> None:
+        store = self.templates_store
+        settings = store.settings
+        text = tpl.text or ""
+        if not text.strip():
+            self.set_status(f"Шаблон «{tpl.title}» пуст — нечего вставлять.", "warning")
+            return
+        if not self._copy_to_clipboard(text):
+            self.set_status(
+                f"Не удалось скопировать шаблон «{tpl.title}» в буфер обмена.", "error"
+            )
+            self._template_overlay("Не удалось скопировать текст", kind="error")
+            return
+        paste = settings.paste_mode == "paste"
+        if paste:
+            self._schedule_ctrl_v()
+        else:
+            self._cancel_pending_paste()
+        if settings.timer_enabled:
+            self._start_template_timer(settings.timer_minutes, tpl.title)
+        else:
+            self._cancel_template_timer()
+        count = len(store.templates)
+        pos, total = self._template_position(index)
+        current_label = f"[{pos}/{total}] {tpl.title}"
+        action = "вставлен (Ctrl+V)" if paste else "скопирован в буфер"
+        if auto_advance and settings.auto_advance and count > 0:
+            indices = store.filtered_indices()
+            if index not in indices:
+                indices = None
+            result = store.step_active(1, indices=indices)
+            if result is not None:
+                next_index, next_tpl = result
+                self._template_refresh_view()
+                next_pos, next_total = self._template_position(next_index)
+                next_label = f"[{next_pos}/{next_total}] {next_tpl.title}"
+                self._template_overlay(
+                    next_label,
+                    kind="success",
+                    duration_ms=1700,
+                )
+                if next_index != index and settings.switch_sound:
+                    self._template_play_switch_sound()
+                self.set_status(
+                    f"Шаблон {current_label} {action}. "
+                    f"Следующий: {next_label}.",
+                    "success",
+                )
+                return
+        self._template_overlay(current_label, kind="success", duration_ms=1600)
+        self.set_status(f"Шаблон {current_label} {action}.", "success")
+
+    def _schedule_ctrl_v(self, delay_ms: int = 70) -> None:
+        self._cancel_pending_paste()
+
+        def fire() -> None:
+            self._template_paste_job = None
+            try:
+                if not self.winfo_exists():
+                    return
+                if not send_ctrl_v():
+                    log.warning("SendInput не отправил Ctrl+V для шаблона")
+                    self.set_status(
+                        "Текст в буфере, но эмуляция Ctrl+V не сработала — вставьте вручную.",
+                        "warning",
+                    )
+            except Exception:
+                log.exception("Ошибка эмуляции Ctrl+V")
+                self.set_status(
+                    "Текст в буфере, но эмуляция Ctrl+V не сработала — вставьте вручную.",
+                    "warning",
+                )
+
+        try:
+            self._template_paste_job = self.after(max(10, int(delay_ms)), fire)
+        except Exception:
+            log.exception("Не удалось запланировать Ctrl+V")
+            self._template_paste_job = None
+
+    def _cancel_pending_paste(self) -> None:
+        job = self._template_paste_job
+        self._template_paste_job = None
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------ template timer
+
+    def _template_timer_state(self) -> tuple[float, str] | None:
+        deadline = self._template_timer_deadline
+        if deadline is None:
+            return None
+        remaining = max(0.0, deadline - time.monotonic())
+        return remaining, self._template_timer_title
+
+    def _start_template_timer(self, minutes: int, title: str) -> None:
+        self._cancel_template_timer(refresh=False)
+        try:
+            minutes = max(1, min(1440, int(minutes)))
+        except (TypeError, ValueError):
+            minutes = 10
+        self._template_timer_deadline = time.monotonic() + minutes * 60.0
+        self._template_timer_title = title
+        try:
+            self._template_timer_job = self.after(
+                minutes * 60 * 1000, self._on_template_timer_expired
+            )
+        except Exception:
+            log.exception("Не удалось запустить таймер шаблона")
+            self._template_timer_job = None
+            self._template_timer_deadline = None
+            self._template_timer_title = ""
+        self._template_refresh_view()
+
+    def _cancel_template_timer(self, *, refresh: bool = True) -> None:
+        job = self._template_timer_job
+        self._template_timer_job = None
+        self._template_timer_deadline = None
+        self._template_timer_title = ""
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+        if refresh:
+            self._template_refresh_view()
+
+    def _on_template_timer_expired(self) -> None:
+        self._template_timer_job = None
+        title = self._template_timer_title
+        self._template_timer_deadline = None
+        self._template_timer_title = ""
+        self._template_refresh_view()
+        text = f"Таймер истёк: {title}" if title else "Таймер истёк"
+        self._template_overlay(f"⏰ {text}", kind="warning", duration_ms=2300)
+        self._template_play_timer_sound()
+        self.set_status(text + ".", "warning")
+
+    def _set_template_recording(self, active: bool) -> None:
+        active = bool(active)
+        if active == self._template_recording:
+            return
+        self._template_recording = active
+        if active:
+            self._stop_hotkeys()
+        else:
+            self._resume_hotkeys()
+
     # ------------------------------------------------------------------ dialogs
 
     def open_settings(self) -> None:
@@ -2189,6 +2665,23 @@ class ShotSetApp(ctk.CTk):
         self._detail_more_spacer = None
         self._detail_frames_rendered = 0
         self._detail_more_row = 0
+        old_view = self._templates_view
+        self._templates_view = None
+        if old_view is not None:
+            try:
+                old_view.destroy()
+            except Exception:
+                pass
+        self._tab_buttons = {}
+        self._templates_count_label = None
+        self._tabbar = None
+        old_overlay = getattr(self, "_overlay", None)
+        if old_overlay is not None:
+            try:
+                old_overlay.destroy()
+            except Exception:
+                pass
+        self._overlay = OverlayNotifier(self)
         self.sidebar.destroy()
         self.main.destroy()
         self._build_shell()
@@ -2415,15 +2908,30 @@ class ShotSetApp(ctk.CTk):
         except Exception:
             pass
 
+    def _dispatch_hotkey(self, action: str) -> None:
+        if action == "capture":
+            self.start_capture()
+        elif action == "group":
+            self.group_all()
+        elif action == "toggle_window":
+            self.toggle_window()
+        elif action == "template_next":
+            self._template_hotkey_step(1)
+        elif action == "template_prev":
+            self._template_hotkey_step(-1)
+        elif action == "template_use":
+            self._template_hotkey_use()
+        elif action == "template_category":
+            self._template_hotkey_category(1)
+        elif action.startswith("template_item:"):
+            self._template_hotkey_item(action.split(":", 1)[1])
+        else:
+            log.debug("Неизвестное действие хоткея: %r", action)
+
     def _handle_event(self, event: tuple) -> None:
         kind = event[0]
         if kind == "hotkey_pressed":
-            if event[1] == "capture":
-                self.start_capture()
-            elif event[1] == "group":
-                self.group_all()
-            elif event[1] == "toggle_window":
-                self.toggle_window()
+            self._dispatch_hotkey(str(event[1]))
         elif kind == "hotkeys_ready":
             self._hotkey_errors = event[1]
             self._update_hotkey_hint()
@@ -2483,8 +2991,6 @@ class ShotSetApp(ctk.CTk):
         bindings: list[HotkeyBinding] = []
         self._hotkey_parse_error = None
         try:
-            from .config import parse_hotkey
-
             cap_mods, cap_vk, _ = parse_hotkey(self.config.capture_hotkey)
             grp_mods, grp_vk, _ = parse_hotkey(self.config.group_hotkey)
             tgl_mods, tgl_vk, _ = parse_hotkey(self.config.toggle_hotkey)
@@ -2495,8 +3001,51 @@ class ShotSetApp(ctk.CTk):
             log.exception("Не удалось разобрать хоткеи")
             self._hotkey_parse_error = str(exc)
             self._hotkey_errors = {"capture": -1}
+            self._template_hotkey_warnings = []
             self._update_hotkey_hint(error_text=str(exc))
             return
+        # Хоткеи шаблонов регистрируются после основных. Дубликаты, пустые и
+        # некорректные значения пропускаются с предупреждением, а не роняют
+        # регистрацию остальных клавиш.
+        used: set[str] = set()
+        for value in (
+            self.config.capture_hotkey,
+            self.config.group_hotkey,
+            self.config.toggle_hotkey,
+        ):
+            try:
+                used.add(normalize_hotkey(value))
+            except (ValueError, TypeError):
+                pass
+        template_warnings: list[str] = []
+        template_bindings: list[HotkeyBinding] = []
+        try:
+            entries, warnings = collect_hotkeys(
+                self.templates_store.settings, self.templates_store.templates
+            )
+            template_warnings.extend(warnings)
+            next_id = 10
+            for action, hotkey in entries:
+                if hotkey in used:
+                    template_warnings.append(
+                        f"{hotkey}: клавиша уже занята другим хоткеем ShotSet — пропущено"
+                    )
+                    continue
+                try:
+                    mods, vk, _ = parse_hotkey(hotkey)
+                except Exception as exc:
+                    template_warnings.append(f"{hotkey}: {exc} — пропущено")
+                    continue
+                used.add(hotkey)
+                template_bindings.append(HotkeyBinding(next_id, action, mods, vk))
+                next_id += 1
+        except Exception:
+            log.exception("Не удалось собрать хоткеи шаблонов")
+            template_warnings.append("Хоткеи шаблонов не зарегистрированы из-за ошибки.")
+        for warning in template_warnings:
+            log.warning("Хоткеи шаблонов: %s", warning)
+        self._template_hotkey_warnings = template_warnings
+        bindings.extend(template_bindings)
         self._hotkey_errors = {}
         self._hotkeys = GlobalHotkeyListener(bindings, self.events)
         self._hotkeys.start()
@@ -2510,7 +3059,9 @@ class ShotSetApp(ctk.CTk):
             self._hotkeys = None
 
     def _resume_hotkeys(self) -> None:
-        """Возобновить хоткеи после закрытия окна настроек без сохранения."""
+        """Возобновить хоткеи после закрытия окна настроек или записи клавиши."""
+        if getattr(self, "_closing", False):
+            return
         try:
             if not self.winfo_exists():
                 return
@@ -2525,20 +3076,34 @@ class ShotSetApp(ctk.CTk):
             return
         if self._hotkey_errors:
             parts = []
+            ts = self.templates_store.settings
             hotkey_names = {
                 "capture": self.config.capture_hotkey,
                 "group": self.config.group_hotkey,
                 "toggle_window": self.config.toggle_hotkey,
+                "template_next": ts.next_hotkey or "Следующий шаблон",
+                "template_prev": ts.prev_hotkey or "Предыдущий шаблон",
+                "template_use": ts.use_hotkey or "Использовать текущий",
+                "template_category": ts.category_hotkey or "Сменить категорию",
             }
+            for tpl in self.templates_store.templates:
+                hotkey_names[f"template_item:{tpl.id}"] = tpl.hotkey or tpl.title
             for action, code in self._hotkey_errors.items():
                 key = hotkey_names.get(action, action)
                 reason = "клавиша занята другой программой" if code == 1409 else f"код {code}"
                 parts.append(f"{key}: {reason}")
             self.hotkey_hint.configure(
-                text="⚠ Не зарегистрировано — " + "; ".join(parts) + ". Смените хоткей в настройках.",
+                text="⚠ Не зарегистрировано — "
+                + "; ".join(parts)
+                + ". Смените хоткей в настройках или на вкладке шаблонов.",
                 text_color=COLORS["warning"],
             )
             self.set_status("Не все глобальные хоткеи зарегистрированы. Проверьте настройки.", "warning")
+        elif getattr(self, "_template_hotkey_warnings", None):
+            self.hotkey_hint.configure(
+                text="⚠ " + self._template_hotkey_warnings[0],
+                text_color=COLORS["warning"],
+            )
         else:
             self.hotkey_hint.configure(
                 text="Хоткеи активны поверх окон и игр.",
@@ -2548,6 +3113,7 @@ class ShotSetApp(ctk.CTk):
     # ------------------------------------------------------------------ close
 
     def _on_close(self) -> None:
+        self._closing = True
         if self.uploading_sets:
             if not messagebox.askyesno(
                 "Идёт загрузка",
@@ -2555,8 +3121,17 @@ class ShotSetApp(ctk.CTk):
                 "ссылка может не попасть в буфер обмена.\n\nЗакрыть?",
                 parent=self,
             ):
+                self._closing = False
                 return
         try:
+            self._cancel_template_timer(refresh=False)
+            self._cancel_pending_paste()
+            overlay = getattr(self, "_overlay", None)
+            if overlay is not None:
+                try:
+                    overlay.destroy()
+                except Exception:
+                    log.debug("Не удалось уничтожить оверлей", exc_info=True)
             self._stop_hotkeys()
         finally:
             try:

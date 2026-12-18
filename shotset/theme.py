@@ -2,7 +2,14 @@ from __future__ import annotations
 
 DEFAULT_THEME = "midnight"
 
-THEME_ORDER: tuple[str, ...] = ("midnight", "graphite", "amethyst", "emerald", "sunset")
+THEME_ORDER: tuple[str, ...] = (
+    "midnight",
+    "graphite",
+    "amethyst",
+    "emerald",
+    "sunset",
+    "newyear",
+)
 
 THEME_NAMES: dict[str, str] = {
     "midnight": "Синяя",
@@ -10,6 +17,7 @@ THEME_NAMES: dict[str, str] = {
     "amethyst": "Аметист",
     "emerald": "Изумруд",
     "sunset": "Закат",
+    "newyear": "Новогодняя",
 }
 
 THEMES: dict[str, dict[str, str]] = {
@@ -157,6 +165,37 @@ THEMES: dict[str, dict[str, str]] = {
         "footer_border": "#2A1E21",
         "danger_hover": "#4A2329",
         "on_accent": "#1E0F06",
+    },
+    # Праздничная тёмно-зелёная палитра: хвойный фон, золотой акцент,
+    # красные акценты опасности и снежно-белый текст.
+    "newyear": {
+        "bg": "#0B1512",
+        "sidebar": "#0F1D18",
+        "card": "#14261F",
+        "card_hover": "#1B3128",
+        "card_border": "#2C4A3E",
+        "accent": "#F2C14E",
+        "accent_hover": "#FFD77A",
+        "accent_soft": "#3A2E14",
+        "text": "#F4F8F3",
+        "muted": "#9DB3A9",
+        "muted_dark": "#70887D",
+        "success": "#6FDD9C",
+        "success_bg": "#143326",
+        "warning": "#FFD166",
+        "warning_bg": "#332812",
+        "danger": "#F87171",
+        "danger_bg": "#35191C",
+        "button": "#1F342C",
+        "button_hover": "#29463B",
+        "input": "#09110E",
+        "stroke": "#2C4A3E",
+        "footer": "#09120F",
+        "scrollbar": "#2F4D41",
+        "scrollbar_hover": "#3F6254",
+        "footer_border": "#1B3129",
+        "danger_hover": "#4B2327",
+        "on_accent": "#1B1404",
     },
 }
 
