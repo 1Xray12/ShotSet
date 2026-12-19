@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import secrets
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
 
@@ -20,6 +20,8 @@ DEFAULT_NEXT_HOTKEY = "F6"
 DEFAULT_PREV_HOTKEY = "F7"
 DEFAULT_USE_HOTKEY = "F5"
 DEFAULT_CATEGORY_HOTKEY = "F4"
+# Клавиша «Убрать таймер» по умолчанию не назначена (пустая строка).
+DEFAULT_TIMER_STOP_HOTKEY = ""
 
 
 def new_template_id() -> str:
@@ -74,9 +76,19 @@ class TemplateSettings:
     prev_hotkey: str = DEFAULT_PREV_HOTKEY
     use_hotkey: str = DEFAULT_USE_HOTKEY
     category_hotkey: str = DEFAULT_CATEGORY_HOTKEY
+    timer_stop_hotkey: str = DEFAULT_TIMER_STOP_HOTKEY
     auto_advance: bool = False
     timer_enabled: bool = False
     timer_minutes: int = 10
+    # Задержка старта таймера после копирования/вставки шаблона, секунды.
+    # 0 — старт сразу; по умолчанию 10 — чтобы успеть вставить текст.
+    timer_delay_seconds: int = 10
+    # Таймеры по категориям: {название категории: минуты}. Пустое значение
+    # или 0 в интерфейсе означает «для этой категории таймер выключен».
+    category_timers: dict[str, int] = field(default_factory=dict)
+    # Шаблон-стартер для таймера категории: {категория: id шаблона}.
+    # Таймер запускается только при применении этого шаблона.
+    category_timer_triggers: dict[str, str] = field(default_factory=dict)
     paste_mode: str = "copy"  # copy | paste
     switch_sound: bool = True
 
@@ -99,6 +111,7 @@ class TemplateSettings:
             ("prev_hotkey", DEFAULT_PREV_HOTKEY),
             ("use_hotkey", DEFAULT_USE_HOTKEY),
             ("category_hotkey", DEFAULT_CATEGORY_HOTKEY),
+            ("timer_stop_hotkey", DEFAULT_TIMER_STOP_HOTKEY),
         ):
             raw = getattr(self, field_name)
             try:
@@ -113,6 +126,38 @@ class TemplateSettings:
         except (TypeError, ValueError):
             minutes = 10
         self.timer_minutes = max(1, min(1440, minutes))
+        try:
+            delay = int(self.timer_delay_seconds)
+        except (TypeError, ValueError):
+            delay = 10
+        self.timer_delay_seconds = max(0, min(600, delay))
+        timers: dict[str, int] = {}
+        raw_timers = self.category_timers
+        if isinstance(raw_timers, dict):
+            for raw_name, raw_value in raw_timers.items():
+                if not isinstance(raw_name, str):
+                    continue
+                name = raw_name.strip()
+                if not name:
+                    continue
+                try:
+                    value = int(raw_value)
+                except (TypeError, ValueError):
+                    continue
+                if 1 <= value <= 1440:
+                    timers[name] = value
+        self.category_timers = timers
+        triggers: dict[str, str] = {}
+        raw_triggers = self.category_timer_triggers
+        if isinstance(raw_triggers, dict):
+            for raw_name, raw_id in raw_triggers.items():
+                if not isinstance(raw_name, str) or not isinstance(raw_id, str):
+                    continue
+                name = raw_name.strip()
+                tpl_id = raw_id.strip()
+                if name and tpl_id:
+                    triggers[name] = tpl_id
+        self.category_timer_triggers = triggers
         if self.paste_mode not in PASTE_MODES:
             self.paste_mode = "copy"
         self.switch_sound = bool(self.switch_sound)
@@ -132,6 +177,7 @@ def collect_hotkeys(
         ("template_prev", settings.prev_hotkey, "Предыдущий шаблон"),
         ("template_use", settings.use_hotkey, "Использовать текущий шаблон"),
         ("template_category", settings.category_hotkey, "Сменить категорию"),
+        ("template_timer_stop", settings.timer_stop_hotkey, "Убрать таймер"),
     ]
     for tpl in templates:
         entries.append((f"template_item:{tpl.id}", tpl.hotkey, f"Шаблон «{tpl.title}»"))
@@ -208,6 +254,7 @@ class TemplateStore:
                 self.active_category = ""
             self._normalize_active()
             self._ensure_active_in_category()
+            self._prune_category_timers()
         except Exception as exc:
             log.exception("Не удалось прочитать templates.json")
             self.load_warning = f"Шаблоны повреждены: {exc}. Создан пустой список."
@@ -225,6 +272,7 @@ class TemplateStore:
             self.active_category = ""
 
     def save(self) -> bool:
+        self._prune_category_timers()
         data = {
             "version": TEMPLATES_VERSION,
             "active_index": self.active_index,
@@ -267,6 +315,124 @@ class TemplateStore:
     def category_options(self) -> list[str]:
         """Варианты переключения категории: сначала «Все категории» ("")."""
         return [""] + self.categories()
+
+    def _prune_category_timers(self) -> None:
+        """Убрать таймеры и стартеры удалённых категорий и шаблонов."""
+        timers = self.settings.category_timers
+        if not isinstance(timers, dict):
+            self.settings.category_timers = {}
+            timers = {}
+        known = set(self.categories())
+        cleaned = {name: value for name, value in timers.items() if name in known}
+        if cleaned != timers:
+            self.settings.category_timers = cleaned
+        raw_triggers = self.settings.category_timer_triggers
+        if not isinstance(raw_triggers, dict):
+            raw_triggers = {}
+        valid_templates = {
+            (tpl.id, (tpl.group or "").strip()) for tpl in self.templates
+        }
+        triggers: dict[str, str] = {}
+        for raw_name, raw_id in raw_triggers.items():
+            if not isinstance(raw_name, str) or not isinstance(raw_id, str):
+                continue
+            name = raw_name.strip()
+            tpl_id = raw_id.strip()
+            if name in known and (tpl_id, name) in valid_templates:
+                triggers[name] = tpl_id
+        if triggers != self.settings.category_timer_triggers:
+            self.settings.category_timer_triggers = triggers
+
+    def category_timer_minutes(self, category: str) -> int | None:
+        """Минуты таймера категории или None, если таймер для неё выключен."""
+        name = (category or "").strip()
+        if not name:
+            return None
+        try:
+            value = int(self.settings.category_timers.get(name, 0))
+        except (TypeError, ValueError):
+            return None
+        return value if 1 <= value <= 1440 else None
+
+    def category_timer_trigger_id(self, category: str) -> str:
+        """id шаблона-стартера таймера категории ('' — не выбран)."""
+        name = (category or "").strip()
+        if not name:
+            return ""
+        raw = self.settings.category_timer_triggers.get(name, "")
+        if not isinstance(raw, str):
+            return ""
+        tpl_id = raw.strip()
+        tpl = self.get(tpl_id)
+        if tpl is None or (tpl.group or "").strip() != name:
+            return ""
+        return tpl.id
+
+    def category_timer_trigger(self, category: str) -> TextTemplate | None:
+        """Шаблон, применение которого запускает таймер категории."""
+        tpl_id = self.category_timer_trigger_id(category)
+        return self.get(tpl_id) if tpl_id else None
+
+    def set_category_timer_trigger(self, category: str, template_id: str) -> bool:
+        """Назначить (или очистить) шаблон-стартер таймера категории."""
+        name = (category or "").strip()
+        if not name or name not in self.categories():
+            return False
+        tpl_id = (template_id or "").strip()
+        if tpl_id:
+            tpl = self.get(tpl_id)
+            if tpl is None or (tpl.group or "").strip() != name:
+                return False
+        triggers = dict(self.settings.category_timer_triggers)
+        if not tpl_id:
+            if name not in triggers:
+                return False
+            triggers.pop(name, None)
+        else:
+            if triggers.get(name) == tpl_id:
+                return False
+            triggers[name] = tpl_id
+        self.settings.category_timer_triggers = triggers
+        self.save()
+        return True
+
+    def _first_template_id_in_category(self, category: str) -> str:
+        for tpl in self.templates:
+            if (tpl.group or "").strip() == category:
+                return tpl.id
+        return ""
+
+    def set_category_timer(self, category: str, minutes: int | None) -> bool:
+        """Задать или выключить (None/0) таймер существующей категории."""
+        name = (category or "").strip()
+        if not name or name not in self.categories():
+            return False
+        timers = dict(self.settings.category_timers)
+        triggers = dict(self.settings.category_timer_triggers)
+        changed = False
+        if minutes is None or int(minutes) <= 0:
+            if name in timers:
+                timers.pop(name, None)
+                changed = True
+            if name in triggers:
+                triggers.pop(name, None)
+                changed = True
+        else:
+            value = max(1, min(1440, int(minutes)))
+            if timers.get(name) != value:
+                timers[name] = value
+                changed = True
+            if not self.category_timer_trigger_id(name):
+                first_id = self._first_template_id_in_category(name)
+                if first_id and triggers.get(name) != first_id:
+                    triggers[name] = first_id
+                    changed = True
+        if not changed:
+            return False
+        self.settings.category_timers = timers
+        self.settings.category_timer_triggers = triggers
+        self.save()
+        return True
 
     def filtered_indices(self, category: str | None = None) -> list[int]:
         """Индексы шаблонов выбранной категории (или всех, если категория пуста)."""

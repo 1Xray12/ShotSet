@@ -6,7 +6,7 @@ import os
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
-from .theme import DEFAULT_THEME, THEME_ORDER
+from .theme import DEFAULT_THEME, normalize_theme
 
 log = logging.getLogger(__name__)
 
@@ -214,7 +214,7 @@ PROVIDERS = ("pixhost", "fastpic", "imgbox", "catbox", "imgur")
 
 @dataclass
 class AppConfig:
-    theme: str = DEFAULT_THEME  # midnight | graphite | amethyst | emerald | sunset | newyear | redblack | turquoise
+    theme: str = DEFAULT_THEME  # midnight | graphite | amethyst | emerald | sunset | newyear | redblack | mono
     capture_hotkey: str = "F8"
     group_hotkey: str = "F9"
     toggle_hotkey: str = "F10"
@@ -247,8 +247,7 @@ class AppConfig:
         return cfg
 
     def validate(self) -> None:
-        if self.theme not in THEME_ORDER:
-            self.theme = DEFAULT_THEME
+        self.theme = normalize_theme(self.theme)
         self.capture_hotkey = parse_hotkey(self.capture_hotkey)[2]
         self.group_hotkey = parse_hotkey(self.group_hotkey)[2]
         self.toggle_hotkey = parse_hotkey(self.toggle_hotkey)[2]

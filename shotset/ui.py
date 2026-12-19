@@ -20,7 +20,7 @@ from .clipboard import copy_text_windows, send_ctrl_v
 from .config import AppConfig, load_config, normalize_hotkey, parse_hotkey, save_config
 from .fastscroll import FastScrollFrame
 from .hotkeys import GlobalHotkeyListener, HotkeyBinding
-from .overlay import OverlayNotifier
+from .overlay import CountdownOverlay, OverlayNotifier
 from .paths import (
     AppPaths,
     ensure_photos_ready,
@@ -54,7 +54,7 @@ from .widgets import FlatButton, MiniCheck
 
 log = logging.getLogger(__name__)
 
-APP_VERSION = "3.1"
+APP_VERSION = "3.2"
 SIDEBAR_WIDTH = 258
 BUFFER_COLS = 4
 DETAIL_COLS = 3
@@ -103,6 +103,7 @@ class ShotSetApp(ctk.CTk):
         self.templates_store = TemplateStore(prepared.templates_file)
         self.capture_service = CaptureService(prepared, self.thumbs)
         self._overlay = OverlayNotifier(self)
+        self._timer_overlay = CountdownOverlay(self)
         self.events: queue.Queue = queue.Queue()
         self.current_set_id: str | None = None
         self.buffer_selection: set[str] = set()
@@ -162,8 +163,16 @@ class ShotSetApp(ctk.CTk):
         self._template_recording = False
         self._template_hotkey_warnings: list[str] = []
         self._template_timer_job = None
+        self._template_timer_tick_job = None
         self._template_timer_deadline: float | None = None
         self._template_timer_title = ""
+        self._template_timer_category = ""
+        # Отложенный старт таймера (задержка после копирования шаблона).
+        self._template_timer_pending_job = None
+        self._template_timer_pending_deadline: float | None = None
+        self._template_timer_pending_minutes: int | None = None
+        self._template_timer_pending_title = ""
+        self._template_timer_pending_category = ""
         self._template_paste_job = None
         self._closing = False
 
@@ -557,9 +566,17 @@ class ShotSetApp(ctk.CTk):
             text_color=COLORS["muted"],
             anchor="w",
             justify="left",
-            wraplength=820,
+            wraplength=560,
         )
         self.status_label.grid(row=0, column=1, sticky="ew", padx=(0, 16), pady=10)
+        self.timer_footer_label = ctk.CTkLabel(
+            footer,
+            text="",
+            font=font(11, "bold"),
+            text_color=COLORS["warning"],
+            anchor="e",
+        )
+        self.timer_footer_label.grid(row=0, column=2, sticky="e", padx=(0, 16), pady=10)
 
     # ------------------------------------------------------------------ utils
 
@@ -2347,6 +2364,13 @@ class ShotSetApp(ctk.CTk):
     def _template_hotkey_category(self, delta: int = 1) -> None:
         """Переключить выбранную категорию по кругу и обновить список/оверлей."""
         store = self.templates_store
+        view = self._templates_view
+        if view is not None:
+            try:
+                if view.winfo_exists():
+                    view._save_category_timer()
+            except Exception:
+                pass
         if not store.templates:
             self.set_status(
                 "Нет шаблонов. Добавьте шаблон на вкладке «Текстовые шаблоны / Бинды».",
@@ -2395,6 +2419,30 @@ class ShotSetApp(ctk.CTk):
         index = store.index_of(tpl.id)
         self._template_apply(tpl, index=index, auto_advance=True)
 
+    def _template_hotkey_timer_stop(self) -> None:
+        """Сбросить активный таймер по глобальной клавише «Убрать таймер».
+
+        Таймер именно отменяется (снимаются задача истечения и обратный
+        отсчёт), а не просто прячется плашка: уведомление о конце не придёт.
+        """
+        if not self._template_timer_scheduled():
+            self.set_status("Активного таймера нет.", "info")
+            return
+        category = self._template_timer_current_category()
+        if self._template_timer_deadline is not None:
+            title = self._template_timer_title
+        else:
+            title = self._template_timer_pending_title
+        self._cancel_template_timer()
+        if category:
+            text = f"Таймер категории «{category}» убран"
+        elif title:
+            text = f"Таймер убран: {title}"
+        else:
+            text = "Таймер убран"
+        self._template_overlay(f"⏹ {text}", kind="info", duration_ms=1500)
+        self.set_status(text + ".", "success")
+
     def _template_hotkey_item(self, template_id: str) -> None:
         store = self.templates_store
         index = store.index_of(template_id)
@@ -2436,8 +2484,37 @@ class ShotSetApp(ctk.CTk):
             self._schedule_ctrl_v()
         else:
             self._cancel_pending_paste()
-        if settings.timer_enabled:
-            self._start_template_timer(settings.timer_minutes, tpl.title)
+        category = (tpl.group or "").strip()
+        category_minutes = (
+            store.category_timer_minutes(category) if category else None
+        )
+        if category_minutes is not None:
+            # Таймер категории стартует только с выбранного шаблона-стартера
+            # и не перезапускается, пока идёт (или ожидает отложенный старт).
+            # Шаблон другой категории заменяет его своим таймером.
+            scheduled_same = (
+                self._template_timer_scheduled()
+                and self._template_timer_current_category() == category
+            )
+            trigger_id = store.category_timer_trigger_id(category)
+            delay = settings.timer_delay_seconds
+            if scheduled_same:
+                pass
+            elif trigger_id and tpl.id == trigger_id:
+                self._begin_template_timer(
+                    category_minutes,
+                    category,
+                    category=category,
+                    delay_seconds=delay,
+                )
+            elif self._template_timer_scheduled():
+                self._cancel_template_timer()
+        elif settings.timer_enabled:
+            self._begin_template_timer(
+                settings.timer_minutes,
+                tpl.title,
+                delay_seconds=settings.timer_delay_seconds,
+            )
         else:
             self._cancel_template_timer()
         count = len(store.templates)
@@ -2515,7 +2592,206 @@ class ShotSetApp(ctk.CTk):
         remaining = max(0.0, deadline - time.monotonic())
         return remaining, self._template_timer_title
 
-    def _start_template_timer(self, minutes: int, title: str) -> None:
+    def _template_timer_pending_state(self) -> tuple[float, str] | None:
+        """Оставшееся время до старта отложенного таймера и его название."""
+        deadline = self._template_timer_pending_deadline
+        if deadline is None:
+            return None
+        remaining = max(0.0, deadline - time.monotonic())
+        return remaining, self._template_timer_pending_title
+
+    def _template_timer_scheduled(self) -> bool:
+        return (
+            self._template_timer_deadline is not None
+            or self._template_timer_pending_deadline is not None
+        )
+
+    def _template_timer_current_category(self) -> str:
+        if self._template_timer_deadline is not None:
+            return self._template_timer_category
+        if self._template_timer_pending_deadline is not None:
+            return self._template_timer_pending_category
+        return ""
+
+    @staticmethod
+    def _format_countdown(remaining: float) -> str:
+        total = int(max(0.0, remaining) + 0.999)
+        minutes, seconds = divmod(total, 60)
+        return f"{minutes:02d}:{seconds:02d}"
+
+    @staticmethod
+    def _timer_kind(remaining: float) -> str:
+        if remaining <= 10:
+            return "error"
+        if remaining <= 60:
+            return "warning"
+        return "info"
+
+    def _timer_display_text(self, remaining: float) -> str:
+        clock = self._format_countdown(remaining)
+        label = self._template_timer_title
+        return f"⏳ {label} — {clock}" if label else f"⏳ {clock}"
+
+    def _refresh_timer_display(self) -> None:
+        """Обновить постоянную плашку поверх окон и отсчёт в футере."""
+        state = self._template_timer_state()
+        pending = (
+            self._template_timer_pending_state() if state is None else None
+        )
+        footer = getattr(self, "timer_footer_label", None)
+        overlay = getattr(self, "_timer_overlay", None)
+        if state is None and pending is None:
+            if overlay is not None:
+                try:
+                    overlay.hide()
+                except Exception:
+                    pass
+            if footer is not None:
+                try:
+                    footer.configure(text="")
+                except Exception:
+                    pass
+            return
+        if pending is not None:
+            # Пока идёт задержка, постоянная плашка ещё не показывается:
+            # она не должна мешать вставить текст. Отсчёт виден в футере.
+            if overlay is not None:
+                try:
+                    overlay.hide()
+                except Exception:
+                    pass
+            if footer is not None:
+                try:
+                    remaining, label = pending
+                    clock = self._format_countdown(remaining)
+                    short = label if len(label) <= 22 else label[:21] + "…"
+                    footer_text = (
+                        f"⏳ Старт через {clock} — {short}"
+                        if short
+                        else f"⏳ Старт через {clock}"
+                    )
+                    footer.configure(text=footer_text, text_color=COLORS["muted"])
+                except Exception:
+                    pass
+            return
+        remaining, label = state
+        text = self._timer_display_text(remaining)
+        kind = self._timer_kind(remaining)
+        if overlay is not None:
+            try:
+                overlay.update(text, kind=kind)
+            except Exception:
+                log.debug("Не удалось обновить таймер-оверлей", exc_info=True)
+        if footer is not None:
+            try:
+                clock = self._format_countdown(remaining)
+                short = label if len(label) <= 22 else label[:21] + "…"
+                footer_text = f"⏳ {clock} — {short}" if short else f"⏳ {clock}"
+                color = {
+                    "info": COLORS["warning"],
+                    "warning": COLORS["warning"],
+                    "error": COLORS["danger"],
+                }.get(kind, COLORS["warning"])
+                footer.configure(text=footer_text, text_color=color)
+            except Exception:
+                pass
+
+    def _schedule_timer_tick(self) -> None:
+        job = self._template_timer_tick_job
+        self._template_timer_tick_job = None
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+        try:
+            self._template_timer_tick_job = self.after(
+                500, self._on_template_timer_tick
+            )
+        except Exception:
+            self._template_timer_tick_job = None
+
+    def _on_template_timer_tick(self) -> None:
+        self._template_timer_tick_job = None
+        deadline = self._template_timer_deadline
+        pending_deadline = self._template_timer_pending_deadline
+        if deadline is None and pending_deadline is None:
+            return
+        active_deadline = deadline if deadline is not None else pending_deadline
+        remaining = max(0.0, float(active_deadline) - time.monotonic())
+        self._refresh_timer_display()
+        view = self._templates_view
+        if view is not None:
+            try:
+                if view.winfo_exists():
+                    view.refresh_timer_status()
+            except Exception:
+                pass
+        if remaining > 0:
+            self._schedule_timer_tick()
+
+    def _begin_template_timer(
+        self,
+        minutes: int,
+        title: str,
+        *,
+        category: str = "",
+        delay_seconds: int = 0,
+    ) -> None:
+        """Запустить таймер сразу или отложенно (задержка в секундах)."""
+        try:
+            delay = max(0, min(600, int(delay_seconds)))
+        except (TypeError, ValueError):
+            delay = 0
+        if delay <= 0:
+            self._start_template_timer(minutes, title, category=category)
+            return
+        self._cancel_template_timer(refresh=False)
+        try:
+            minutes = max(1, min(1440, int(minutes)))
+        except (TypeError, ValueError):
+            minutes = 10
+        self._template_timer_pending_deadline = time.monotonic() + delay
+        self._template_timer_pending_minutes = minutes
+        self._template_timer_pending_title = title
+        self._template_timer_pending_category = (category or "").strip()
+        try:
+            self._template_timer_pending_job = self.after(
+                delay * 1000, self._on_template_timer_start_due
+            )
+        except Exception:
+            log.exception("Не удалось запланировать отложенный старт таймера")
+            self._template_timer_pending_job = None
+            self._template_timer_pending_deadline = None
+            self._template_timer_pending_minutes = None
+            self._template_timer_pending_title = ""
+            self._template_timer_pending_category = ""
+        self._schedule_timer_tick()
+        self._refresh_timer_display()
+        self._template_refresh_view()
+
+    def _on_template_timer_start_due(self) -> None:
+        job = self._template_timer_pending_job
+        self._template_timer_pending_job = None
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+        if self._template_timer_pending_deadline is None:
+            return
+        minutes = self._template_timer_pending_minutes or 10
+        title = self._template_timer_pending_title
+        category = self._template_timer_pending_category
+        self._template_timer_pending_deadline = None
+        self._template_timer_pending_minutes = None
+        self._template_timer_pending_title = ""
+        self._template_timer_pending_category = ""
+        self._start_template_timer(minutes, title, category=category)
+
+    def _start_template_timer(
+        self, minutes: int, title: str, *, category: str = ""
+    ) -> None:
         self._cancel_template_timer(refresh=False)
         try:
             minutes = max(1, min(1440, int(minutes)))
@@ -2523,6 +2799,7 @@ class ShotSetApp(ctk.CTk):
             minutes = 10
         self._template_timer_deadline = time.monotonic() + minutes * 60.0
         self._template_timer_title = title
+        self._template_timer_category = (category or "").strip()
         try:
             self._template_timer_job = self.after(
                 minutes * 60 * 1000, self._on_template_timer_expired
@@ -2532,28 +2809,68 @@ class ShotSetApp(ctk.CTk):
             self._template_timer_job = None
             self._template_timer_deadline = None
             self._template_timer_title = ""
+            self._template_timer_category = ""
+        self._schedule_timer_tick()
+        self._refresh_timer_display()
         self._template_refresh_view()
 
     def _cancel_template_timer(self, *, refresh: bool = True) -> None:
-        job = self._template_timer_job
-        self._template_timer_job = None
+        for attr in (
+            "_template_timer_job",
+            "_template_timer_tick_job",
+            "_template_timer_pending_job",
+        ):
+            job = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if job is not None:
+                try:
+                    self.after_cancel(job)
+                except Exception:
+                    pass
         self._template_timer_deadline = None
         self._template_timer_title = ""
-        if job is not None:
-            try:
-                self.after_cancel(job)
-            except Exception:
-                pass
+        self._template_timer_category = ""
+        self._template_timer_pending_deadline = None
+        self._template_timer_pending_minutes = None
+        self._template_timer_pending_title = ""
+        self._template_timer_pending_category = ""
+        self._refresh_timer_display()
         if refresh:
             self._template_refresh_view()
 
     def _on_template_timer_expired(self) -> None:
         self._template_timer_job = None
+        tick = self._template_timer_tick_job
+        self._template_timer_tick_job = None
+        if tick is not None:
+            try:
+                self.after_cancel(tick)
+            except Exception:
+                pass
+        pending_job = self._template_timer_pending_job
+        self._template_timer_pending_job = None
+        if pending_job is not None:
+            try:
+                self.after_cancel(pending_job)
+            except Exception:
+                pass
         title = self._template_timer_title
+        category = self._template_timer_category
         self._template_timer_deadline = None
         self._template_timer_title = ""
+        self._template_timer_category = ""
+        self._template_timer_pending_deadline = None
+        self._template_timer_pending_minutes = None
+        self._template_timer_pending_title = ""
+        self._template_timer_pending_category = ""
+        self._refresh_timer_display()
         self._template_refresh_view()
-        text = f"Таймер истёк: {title}" if title else "Таймер истёк"
+        if category and title:
+            text = f"Таймер категории «{title}» истёк"
+        elif title:
+            text = f"Таймер истёк: {title}"
+        else:
+            text = "Таймер истёк"
         self._template_overlay(f"⏰ {text}", kind="warning", duration_ms=2300)
         self._template_play_timer_sound()
         self.set_status(text + ".", "warning")
@@ -2681,13 +2998,21 @@ class ShotSetApp(ctk.CTk):
                 old_overlay.destroy()
             except Exception:
                 pass
+        old_timer_overlay = getattr(self, "_timer_overlay", None)
+        if old_timer_overlay is not None:
+            try:
+                old_timer_overlay.destroy()
+            except Exception:
+                pass
         self._overlay = OverlayNotifier(self)
+        self._timer_overlay = CountdownOverlay(self)
         self.sidebar.destroy()
         self.main.destroy()
         self._build_shell()
         self._build_sidebar()
         self._build_footer()
         self._update_hotkey_hint(self._hotkey_parse_error)
+        self._refresh_timer_display()
 
     def open_add_dialog(self, set_id: str) -> None:
         if set_id in self.uploading_sets:
@@ -2923,6 +3248,8 @@ class ShotSetApp(ctk.CTk):
             self._template_hotkey_use()
         elif action == "template_category":
             self._template_hotkey_category(1)
+        elif action == "template_timer_stop":
+            self._template_hotkey_timer_stop()
         elif action.startswith("template_item:"):
             self._template_hotkey_item(action.split(":", 1)[1])
         else:
@@ -3085,6 +3412,7 @@ class ShotSetApp(ctk.CTk):
                 "template_prev": ts.prev_hotkey or "Предыдущий шаблон",
                 "template_use": ts.use_hotkey or "Использовать текущий",
                 "template_category": ts.category_hotkey or "Сменить категорию",
+                "template_timer_stop": ts.timer_stop_hotkey or "Убрать таймер",
             }
             for tpl in self.templates_store.templates:
                 hotkey_names[f"template_item:{tpl.id}"] = tpl.hotkey or tpl.title
@@ -3132,6 +3460,12 @@ class ShotSetApp(ctk.CTk):
                     overlay.destroy()
                 except Exception:
                     log.debug("Не удалось уничтожить оверлей", exc_info=True)
+            timer_overlay = getattr(self, "_timer_overlay", None)
+            if timer_overlay is not None:
+                try:
+                    timer_overlay.destroy()
+                except Exception:
+                    log.debug("Не удалось уничтожить таймер-оверлей", exc_info=True)
             self._stop_hotkeys()
         finally:
             try:

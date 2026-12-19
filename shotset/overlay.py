@@ -31,10 +31,17 @@ if sys.platform == "win32":
     except AttributeError:  # pragma: no cover - только 32-битная Windows
         _GetWindowLongPtrW = None
         _SetWindowLongPtrW = None
+    try:
+        _user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+        _user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
+    except Exception:  # pragma: no cover - старые версии Windows
+        pass
 else:  # pragma: no cover - приложение только для Windows
     _user32 = None
     _GetWindowLongPtrW = None
     _SetWindowLongPtrW = None
+
+WDA_EXCLUDEFROMCAPTURE = 0x00000011
 
 
 def _root_hwnd(window) -> int:
@@ -47,6 +54,16 @@ def _root_hwnd(window) -> int:
         return hwnd
     except Exception:
         return 0
+
+
+def _exclude_from_capture(hwnd: int) -> None:
+    """Не показывать окно на скриншотах (Windows 10 2004+); тихо пропустить ошибку."""
+    if not hwnd or _user32 is None:
+        return
+    try:
+        _user32.SetWindowDisplayAffinity(wintypes.HWND(hwnd), WDA_EXCLUDEFROMCAPTURE)
+    except Exception:
+        pass
 
 
 def _make_non_activating(window) -> int:
@@ -229,6 +246,228 @@ class OverlayNotifier:
         self._frame = None
         self._label = None
         self._hwnd = 0
+        if window is not None:
+            try:
+                if window.winfo_exists():
+                    window.destroy()
+            except Exception:
+                pass
+
+
+class CountdownOverlay:
+    """Постоянная плашка обратного отсчёта поверх всех окон.
+
+    Висит сверху по центру экрана, пока идёт таймер категории. Не забирает
+    фокус (WS_EX_NOACTIVATE + SW_SHOWNOACTIVATE), не перехватывает клики
+    (WS_EX_TRANSPARENT) и исключена из захвата экрана, поэтому не попадает
+    на скриншоты ShotSet.
+    """
+
+    TOP_MARGIN = 14
+
+    def __init__(self, app):
+        self._app = app
+        self._window: tk.Toplevel | None = None
+        self._frame: tk.Frame | None = None
+        self._label: tk.Label | None = None
+        self._hwnd = 0
+        self._visible = False
+        self._width = 0
+        self._height = 0
+        self._x = 0
+        self._y = self.TOP_MARGIN
+
+    def _ensure(self) -> None:
+        window = self._window
+        if window is not None:
+            try:
+                if window.winfo_exists():
+                    return
+            except Exception:
+                pass
+        window = tk.Toplevel(self._app)
+        window.withdraw()
+        window.overrideredirect(True)
+        try:
+            window.attributes("-topmost", True)
+        except Exception:
+            pass
+        try:
+            window.attributes("-alpha", 0.92)
+        except Exception:
+            pass
+        window.configure(bg=COLORS["accent"])
+        frame = tk.Frame(
+            window,
+            bg=COLORS["card"],
+            highlightthickness=1,
+            highlightbackground=COLORS["accent"],
+            highlightcolor=COLORS["accent"],
+            bd=0,
+        )
+        frame.pack(fill="both", expand=True)
+        label = tk.Label(
+            frame,
+            text="",
+            bg=COLORS["card"],
+            fg=COLORS["text"],
+            font=font(12, "bold"),
+            padx=16,
+            pady=8,
+            justify="center",
+        )
+        label.pack(fill="both", expand=True)
+        self._window = window
+        self._frame = frame
+        self._label = label
+        window.update_idletasks()
+        self._hwnd = _make_non_activating(window)
+        _exclude_from_capture(self._hwnd)
+        window.bind("<Destroy>", self._on_destroy, add="+")
+
+    def _on_destroy(self, event) -> None:
+        if self._window is not None and event.widget is self._window:
+            self._window = None
+            self._frame = None
+            self._label = None
+            self._hwnd = 0
+            self._visible = False
+
+    def _accent(self, kind: str) -> str:
+        if kind == "error":
+            return COLORS["danger"]
+        if kind == "warning":
+            return COLORS["warning"]
+        if kind == "success":
+            return COLORS["success"]
+        return COLORS["accent"]
+
+    def _style(self, kind: str) -> None:
+        accent = self._accent(kind)
+        if self._window is not None:
+            self._window.configure(bg=accent)
+        if self._frame is not None:
+            self._frame.configure(
+                bg=COLORS["card"], highlightbackground=accent, highlightcolor=accent
+            )
+        if self._label is not None:
+            self._label.configure(bg=COLORS["card"], fg=COLORS["text"])
+
+    def _fit_text(self, text: str) -> str:
+        window = self._window
+        if window is None:
+            return text
+        try:
+            screen_w = max(1, int(window.winfo_screenwidth()))
+            max_chars = max(18, screen_w // 11)
+            if len(text) > max_chars:
+                return text[: max_chars - 1] + "…"
+        except Exception:
+            pass
+        return text
+
+    def show(self, text: str, kind: str = "info") -> None:
+        try:
+            self._ensure()
+            window = self._window
+            frame = self._frame
+            label = self._label
+            if window is None or frame is None or label is None:
+                return
+            self._style(kind)
+            label.configure(text=self._fit_text(text))
+            window.update_idletasks()
+            screen_w = max(1, int(window.winfo_screenwidth()))
+            width = min(max(220, int(window.winfo_reqwidth())), max(220, screen_w - 32))
+            height = max(36, int(window.winfo_reqheight()))
+            x = max(12, (screen_w - width) // 2)
+            y = self._y
+            self._width, self._height, self._x = width, height, x
+            window.geometry(f"{width}x{height}+{x}+{y}")
+            window.deiconify()
+            try:
+                window.lift()
+            except Exception:
+                pass
+            try:
+                window.attributes("-topmost", True)
+            except Exception:
+                pass
+            if self._hwnd and _user32 is not None:
+                try:
+                    _user32.ShowWindow(self._hwnd, SW_SHOWNOACTIVATE)
+                    _user32.SetWindowPos(
+                        self._hwnd,
+                        HWND_TOPMOST,
+                        x,
+                        y,
+                        width,
+                        height,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    )
+                except Exception:
+                    pass
+            self._visible = True
+        except Exception:
+            log.debug("Не удалось показать таймер-оверлей", exc_info=True)
+
+    def update(self, text: str, kind: str = "info") -> None:
+        if not self._visible:
+            self.show(text, kind)
+            return
+        try:
+            window = self._window
+            label = self._label
+            if window is None or label is None:
+                self.show(text, kind)
+                return
+            if not window.winfo_exists():
+                self._window = None
+                self.show(text, kind)
+                return
+            self._style(kind)
+            label.configure(text=self._fit_text(text))
+            window.update_idletasks()
+            screen_w = max(1, int(window.winfo_screenwidth()))
+            width = min(max(220, int(window.winfo_reqwidth())), max(220, screen_w - 32))
+            if width != self._width:
+                self._width = width
+                self._x = max(12, (screen_w - width) // 2)
+                window.geometry(
+                    f"{width}x{self._height}+{self._x}+{self._y}"
+                )
+                if self._hwnd and _user32 is not None:
+                    try:
+                        _user32.SetWindowPos(
+                            self._hwnd,
+                            HWND_TOPMOST,
+                            self._x,
+                            self._y,
+                            width,
+                            self._height,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        )
+                    except Exception:
+                        pass
+        except Exception:
+            log.debug("Не удалось обновить таймер-оверлей", exc_info=True)
+
+    def hide(self) -> None:
+        self._visible = False
+        try:
+            window = self._window
+            if window is not None and window.winfo_exists():
+                window.withdraw()
+        except Exception:
+            pass
+
+    def destroy(self) -> None:
+        window = self._window
+        self._window = None
+        self._frame = None
+        self._label = None
+        self._hwnd = 0
+        self._visible = False
         if window is not None:
             try:
                 if window.winfo_exists():

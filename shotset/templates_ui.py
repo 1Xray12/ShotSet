@@ -20,6 +20,7 @@ _GLOBAL_KEY_LABELS = {
     "prev_hotkey": "Предыдущий шаблон",
     "use_hotkey": "Использовать текущий",
     "category_hotkey": "Сменить категорию",
+    "timer_stop_hotkey": "Убрать таймер",
 }
 
 
@@ -140,13 +141,16 @@ class TemplatesView(ctk.CTkFrame):
 
         keys_row = tk.Frame(settings_card, bg=card_bg)
         keys_row.grid(row=1, column=0, sticky="ew", padx=10, pady=(0, 4))
-        for col in range(4):
+        for col in range(5):
             keys_row.grid_columnconfigure(col, weight=1, uniform="tplkeys")
         self._build_global_key_cell(keys_row, 0, "next_hotkey", settings.next_hotkey)
         self._build_global_key_cell(keys_row, 1, "prev_hotkey", settings.prev_hotkey)
         self._build_global_key_cell(keys_row, 2, "use_hotkey", settings.use_hotkey)
         self._build_global_key_cell(
             keys_row, 3, "category_hotkey", settings.category_hotkey
+        )
+        self._build_global_key_cell(
+            keys_row, 4, "timer_stop_hotkey", settings.timer_stop_hotkey
         )
 
         opts = tk.Frame(settings_card, bg=card_bg)
@@ -176,7 +180,7 @@ class TemplatesView(ctk.CTkFrame):
         self.timer_entry.bind("<FocusOut>", lambda _e: self._options_changed())
         self.timer_entry.bind("<Return>", lambda _e: self._options_changed())
         tk.Label(opts, text="мин", bg=card_bg, fg=COLORS["muted"], font=font(10)).pack(
-            side="left", padx=(5, 16)
+            side="left", padx=(5, 14)
         )
         self.switch_sound_var = BooleanVar(value=settings.switch_sound)
         self._checkbox(opts, "Тихий звук при переключении", self.switch_sound_var).pack(
@@ -190,12 +194,48 @@ class TemplatesView(ctk.CTkFrame):
             side="left", padx=(0, 14)
         )
         self._radio(mode_row, "Копировать и вставить (Ctrl+V)", "paste").pack(side="left")
+        tk.Label(
+            mode_row,
+            text="Задержка старта:",
+            bg=card_bg,
+            fg=COLORS["muted"],
+            font=font(9),
+        ).pack(side="left", padx=(16, 0))
+        self.timer_delay_var = StringVar(value=str(settings.timer_delay_seconds))
+        self.timer_delay_entry = ctk.CTkEntry(
+            mode_row,
+            textvariable=self.timer_delay_var,
+            placeholder_text="10",
+            width=40,
+            height=26,
+            font=font(10),
+            fg_color=COLORS["input"],
+            border_color=COLORS["stroke"],
+            text_color=COLORS["text"],
+            placeholder_text_color=COLORS["placeholder"],
+            justify="center",
+        )
+        self.timer_delay_entry.pack(side="left", padx=(6, 4))
+        self.timer_delay_entry.bind("<FocusOut>", lambda _e: self._options_changed())
+        self.timer_delay_entry.bind("<Return>", lambda _e: self._options_changed())
+        tk.Label(mode_row, text="сек", bg=card_bg, fg=COLORS["muted"], font=font(9)).pack(
+            side="left"
+        )
+        tk.Label(
+            mode_row,
+            text="(0 — сразу)",
+            bg=card_bg,
+            fg=COLORS["muted_dark"],
+            font=font(8),
+        ).pack(side="left", padx=(6, 0))
 
         tk.Label(
             settings_card,
             text="Нажмите на поле и введите клавишу (Esc — отмена). Пустое поле — клавиша не назначена. "
             "«Сменить категорию» переключает категории по кругу (Все → … → Все); пока выбрана категория, "
             "«Следующий/Предыдущий» и автопереход не выходят за её пределы. "
+            "«Убрать таймер» сбрасывает таймер или отложенный старт (по умолчанию не назначена); "
+            "задержка старта после копирования — в секундах (по умолчанию 10, 0 — сразу). "
             "Пока идёт запись, глобальные хоткеи приостановлены. Без посимвольного набора и без Enter: "
             "только буфер обмена и, при выборе, обычный Ctrl+V.",
             bg=card_bg,
@@ -379,6 +419,95 @@ class TemplatesView(ctk.CTkFrame):
             anchor="e",
         )
         self.category_hint.grid(row=0, column=3, sticky="e", padx=(6, 2))
+
+        # Таймер выбранной категории: минуты хранятся в настройках шаблонов.
+        self.category_timer_row = tk.Frame(self.category_bar, bg=card_bg)
+        self.category_timer_row.grid(
+            row=1, column=0, columnspan=4, sticky="ew", pady=(5, 0)
+        )
+        timer_controls = tk.Frame(self.category_timer_row, bg=card_bg)
+        timer_controls.pack(fill="x")
+        tk.Label(
+            timer_controls,
+            text="Таймер категории:",
+            bg=card_bg,
+            fg=COLORS["muted"],
+            font=font(9),
+        ).pack(side="left")
+        self.category_timer_var = StringVar(value="")
+        self.category_timer_entry = ctk.CTkEntry(
+            timer_controls,
+            textvariable=self.category_timer_var,
+            placeholder_text="0",
+            width=48,
+            height=26,
+            font=font(10),
+            fg_color=COLORS["input"],
+            border_color=COLORS["stroke"],
+            text_color=COLORS["text"],
+            placeholder_text_color=COLORS["placeholder"],
+            justify="center",
+        )
+        self.category_timer_entry.pack(side="left", padx=(6, 4))
+        self.category_timer_entry.bind(
+            "<FocusOut>", lambda _e: self._save_category_timer()
+        )
+        self.category_timer_entry.bind(
+            "<Return>", lambda _e: self._save_category_timer()
+        )
+        tk.Label(
+            timer_controls,
+            text="мин",
+            bg=card_bg,
+            fg=COLORS["muted"],
+            font=font(9),
+        ).pack(side="left")
+        trigger_controls = tk.Frame(self.category_timer_row, bg=card_bg)
+        trigger_controls.pack(fill="x", pady=(4, 0))
+        tk.Label(
+            trigger_controls,
+            text="Старт с шаблона:",
+            bg=card_bg,
+            fg=COLORS["muted"],
+            font=font(9),
+        ).pack(side="left")
+        self._CATEGORY_TRIGGER_PLACEHOLDER = "— выберите шаблон —"
+        self._category_trigger_map: dict[str, str] = {
+            self._CATEGORY_TRIGGER_PLACEHOLDER: ""
+        }
+        self._category_trigger_loading = False
+        self.category_trigger_var = StringVar(
+            value=self._CATEGORY_TRIGGER_PLACEHOLDER
+        )
+        self.category_trigger_menu = ctk.CTkOptionMenu(
+            trigger_controls,
+            values=[self._CATEGORY_TRIGGER_PLACEHOLDER],
+            variable=self.category_trigger_var,
+            command=self._on_category_trigger_selected,
+            width=228,
+            height=26,
+            font=font(9),
+            fg_color=COLORS["input"],
+            button_color=COLORS["button"],
+            button_hover_color=COLORS["button_hover"],
+            text_color=COLORS["text"],
+            dropdown_fg_color=COLORS["card"],
+            dropdown_hover_color=COLORS["button_hover"],
+            dropdown_text_color=COLORS["text"],
+        )
+        self.category_trigger_menu.pack(side="left", padx=(6, 0), fill="x", expand=True)
+        self.category_timer_hint = tk.Label(
+            self.category_timer_row,
+            text="",
+            bg=card_bg,
+            fg=COLORS["muted_dark"],
+            font=font(8),
+            anchor="w",
+            justify="left",
+            wraplength=360,
+        )
+        self.category_timer_hint.pack(fill="x", anchor="w", pady=(2, 0))
+        self._category_timer_bound = ""
 
         self.list_scroll = FastScrollFrame(
             list_card,
@@ -924,8 +1053,184 @@ class TemplatesView(ctk.CTkFrame):
                 self.category_bar.grid_remove()
         except Exception:
             log.debug("Не удалось обновить строку категорий", exc_info=True)
+        self._sync_category_timer_field()
+
+    def _category_timer_hint_text(self, category: str) -> str:
+        if not category:
+            return "Выберите категорию, чтобы задать её таймер"
+        minutes = self.store.category_timer_minutes(category)
+        if minutes is None:
+            return "0 или пусто — без таймера; старт только с выбранного шаблона"
+        trigger = self.store.category_timer_trigger(category)
+        if trigger is None:
+            return "Выберите шаблон, с которого стартует таймер категории"
+        title = trigger.title if len(trigger.title) <= 28 else trigger.title[:27] + "…"
+        delay = self.store.settings.timer_delay_seconds
+        when = (
+            f" через {delay} сек после копирования"
+            if delay > 0
+            else " сразу после копирования"
+        )
+        return f"Таймер стартует только с шаблона «{title}»{when}"
+
+    def _populate_category_trigger_menu(self, category: str) -> None:
+        placeholder = self._CATEGORY_TRIGGER_PLACEHOLDER
+        if not category:
+            self._category_trigger_map = {placeholder: ""}
+            self._category_trigger_loading = True
+            try:
+                self.category_trigger_menu.configure(
+                    values=[placeholder],
+                    state="disabled",
+                    fg_color=COLORS["card_hover"],
+                    button_color=COLORS["card_hover"],
+                    text_color=COLORS["muted"],
+                )
+                self.category_trigger_menu.set(placeholder)
+            finally:
+                self._category_trigger_loading = False
+            return
+        trigger_id = self.store.category_timer_trigger_id(category)
+        values = [placeholder]
+        mapping = {placeholder: ""}
+        selected = placeholder
+        for pos, idx in enumerate(self.store.filtered_indices(category), 1):
+            tpl = self.store.templates[idx]
+            title = tpl.title if len(tpl.title) <= 28 else tpl.title[:27] + "…"
+            label = f"{pos:02d}. {title}"
+            values.append(label)
+            mapping[label] = tpl.id
+            if tpl.id == trigger_id:
+                selected = label
+        self._category_trigger_map = mapping
+        self._category_trigger_loading = True
+        try:
+            self.category_trigger_menu.configure(
+                values=values,
+                state="normal",
+                fg_color=COLORS["input"],
+                button_color=COLORS["button"],
+                text_color=COLORS["text"],
+            )
+            self.category_trigger_menu.set(selected)
+        finally:
+            self._category_trigger_loading = False
+
+    def _sync_category_timer_field(self) -> None:
+        """Показать минуты и шаблон-стартер выбранной категории."""
+        try:
+            category = self.store.active_category
+            self._category_timer_bound = category
+            if category:
+                minutes = self.store.category_timer_minutes(category)
+                self.category_timer_var.set(str(minutes) if minutes else "")
+                self.category_timer_entry.configure(
+                    state="normal",
+                    fg_color=COLORS["input"],
+                    border_color=COLORS["stroke"],
+                )
+            else:
+                self.category_timer_var.set("")
+                self.category_timer_entry.configure(
+                    state="disabled",
+                    fg_color=COLORS["card_hover"],
+                    border_color=COLORS["stroke"],
+                )
+            self._populate_category_trigger_menu(category)
+            self.category_timer_hint.configure(
+                text=self._category_timer_hint_text(category)
+            )
+        except Exception:
+            log.debug("Не удалось обновить поле таймера категории", exc_info=True)
+
+    def _on_category_trigger_selected(self, choice: str) -> None:
+        if getattr(self, "_category_trigger_loading", False):
+            return
+        try:
+            category = self.store.active_category
+            if not category or category != self._category_timer_bound:
+                return
+            if choice not in self._category_trigger_map:
+                return
+            tpl_id = self._category_trigger_map.get(choice, "")
+            tpl = self.store.get(tpl_id) if tpl_id else None
+            changed = self.store.set_category_timer_trigger(category, tpl_id)
+            self.category_timer_hint.configure(
+                text=self._category_timer_hint_text(category)
+            )
+            if tpl is not None:
+                if changed:
+                    delay = self.store.settings.timer_delay_seconds
+                    when = f" через {delay} сек" if delay > 0 else ""
+                    self.app.set_status(
+                        f"Таймер категории «{category}» стартует с шаблона "
+                        f"«{tpl.title}»{when}.",
+                        "success",
+                    )
+            elif changed:
+                self.app.set_status(
+                    f"Шаблон-стартер для категории «{category}» не выбран — "
+                    "таймер не запустится.",
+                    "info",
+                )
+        except Exception:
+            log.debug("Не удалось выбрать шаблон-стартер таймера", exc_info=True)
+
+    def _save_category_timer(self) -> None:
+        try:
+            category = self.store.active_category
+            if not category or category != self._category_timer_bound:
+                return
+            minutes: int | None
+            raw = self.category_timer_var.get().strip()
+            if not raw or raw == "0":
+                minutes = None
+            else:
+                try:
+                    minutes = int(raw)
+                except ValueError:
+                    self.app.set_status(
+                        "Таймер категории: введите целое число минут от 1 до 1440 "
+                        "или оставьте поле пустым.",
+                        "warning",
+                    )
+                    self._sync_category_timer_field()
+                    return
+                if minutes <= 0:
+                    minutes = None
+                else:
+                    clamped = max(1, min(1440, minutes))
+                    if clamped != minutes:
+                        self.app.set_status(
+                            "Таймер категории: допустимо от 1 до 1440 минут.", "warning"
+                        )
+                    minutes = clamped
+            previous = self.store.category_timer_minutes(category)
+            changed = self.store.set_category_timer(category, minutes)
+            self._sync_category_timer_field()
+            if minutes is None:
+                if changed or previous is not None:
+                    self.app.set_status(
+                        f"Таймер категории «{category}» выключен.", "info"
+                    )
+            else:
+                if changed or previous != minutes:
+                    trigger = self.store.category_timer_trigger(category)
+                    delay = self.store.settings.timer_delay_seconds
+                    if trigger is not None:
+                        when = f" через {delay} сек" if delay > 0 else ""
+                        extra = f" Стартует с шаблона «{trigger.title}»{when}."
+                    else:
+                        extra = " Выберите шаблон-стартер."
+                    self.app.set_status(
+                        f"Таймер категории «{category}»: {minutes} мин.{extra}",
+                        "success",
+                    )
+        except Exception:
+            log.debug("Не удалось сохранить таймер категории", exc_info=True)
 
     def _step_category(self, delta: int) -> None:
+        self._save_category_timer()
         self.app._template_hotkey_category(1 if delta >= 0 else -1)
 
     def _build_card(self, parent, idx: int, pos: int, tpl, total: int) -> tk.Frame:
@@ -1205,6 +1510,7 @@ class TemplatesView(ctk.CTkFrame):
             settings.auto_advance,
             settings.timer_enabled,
             settings.timer_minutes,
+            settings.timer_delay_seconds,
             settings.paste_mode,
             settings.switch_sound,
         )
@@ -1220,20 +1526,60 @@ class TemplatesView(ctk.CTkFrame):
             minutes = settings.timer_minutes
         minutes = max(1, min(1440, minutes))
         self.timer_minutes_var.set(str(minutes))
+        raw_delay = self.timer_delay_var.get().strip()
+        if not raw_delay:
+            delay = 0
+        else:
+            try:
+                delay = int(raw_delay)
+            except (TypeError, ValueError):
+                self.app.set_status(
+                    "Задержка таймера: введите целое число секунд от 0 до 600.",
+                    "warning",
+                )
+                delay = settings.timer_delay_seconds
+            else:
+                clamped_delay = max(0, min(600, delay))
+                if clamped_delay != delay:
+                    self.app.set_status(
+                        "Задержка таймера: допустимо от 0 до 600 секунд.",
+                        "warning",
+                    )
+                    delay = clamped_delay
+        delay = max(0, min(600, delay))
+        self.timer_delay_var.set(str(delay))
         auto_advance = bool(self.auto_advance_var.get())
         timer_enabled = bool(self.timer_enabled_var.get())
         switch_sound = bool(self.switch_sound_var.get())
         paste_mode = "paste" if self.paste_var.get() == "paste" else "copy"
-        if (auto_advance, timer_enabled, minutes, paste_mode, switch_sound) == old:
+        if (
+            auto_advance,
+            timer_enabled,
+            minutes,
+            delay,
+            paste_mode,
+            switch_sound,
+        ) == old:
             return
         settings.auto_advance = auto_advance
         settings.timer_enabled = timer_enabled
         settings.timer_minutes = minutes
+        settings.timer_delay_seconds = delay
         settings.paste_mode = paste_mode
         settings.switch_sound = switch_sound
         self.store.save()
-        if not timer_enabled:
+        if (
+            not timer_enabled
+            and self.app._template_timer_scheduled()
+            and not self.app._template_timer_current_category()
+        ):
             self.app._cancel_template_timer()
+        try:
+            self.category_timer_hint.configure(
+                text=self._category_timer_hint_text(self.store.active_category)
+            )
+        except Exception:
+            pass
         self.refresh_timer_status()
         self.app.set_status("Настройки шаблонов сохранены.", "success")
 
@@ -1255,30 +1601,72 @@ class TemplatesView(ctk.CTkFrame):
     def refresh_timer_status(self) -> None:
         try:
             state = self.app._template_timer_state()
+            pending = (
+                self.app._template_timer_pending_state() if state is None else None
+            )
         except Exception:
             state = None
+            pending = None
         try:
-            if state is None:
+            if state is None and pending is None:
                 self.timer_label.configure(text="Таймер не запущен", fg=COLORS["muted_dark"])
                 self.timer_stop_btn.set_enabled(False)
+            elif pending is not None:
+                remaining, title = pending
+                total = int(remaining + 0.999)
+                minutes, seconds = divmod(max(0, total), 60)
+                category = getattr(self.app, "_template_timer_pending_category", "")
+                if category:
+                    if len(category) > 28:
+                        category = category[:27] + "…"
+                    text = (
+                        f"Таймер категории «{category}»: "
+                        f"старт через {minutes:02d}:{seconds:02d}"
+                    )
+                else:
+                    if len(title) > 28:
+                        title = title[:27] + "…"
+                    text = (
+                        f"Таймер: старт через {minutes:02d}:{seconds:02d} — {title}"
+                    )
+                self.timer_label.configure(text=text, fg=COLORS["warning"])
+                self.timer_stop_btn.set_enabled(True)
             else:
                 remaining, title = state
                 total = int(remaining + 0.999)
                 minutes, seconds = divmod(max(0, total), 60)
-                if len(title) > 28:
-                    title = title[:27] + "…"
-                self.timer_label.configure(
-                    text=f"Таймер: {minutes:02d}:{seconds:02d} — {title}",
-                    fg=COLORS["warning"],
-                )
+                category = getattr(self.app, "_template_timer_category", "")
+                if category:
+                    if len(category) > 28:
+                        category = category[:27] + "…"
+                    text = (
+                        f"Таймер категории «{category}»: "
+                        f"{minutes:02d}:{seconds:02d}"
+                    )
+                else:
+                    if len(title) > 28:
+                        title = title[:27] + "…"
+                    text = f"Таймер: {minutes:02d}:{seconds:02d} — {title}"
+                self.timer_label.configure(text=text, fg=COLORS["warning"])
                 self.timer_stop_btn.set_enabled(True)
         except Exception:
             pass
 
     def _cancel_timer(self) -> None:
+        pending = (
+            self.app._template_timer_deadline is None
+            and self.app._template_timer_pending_deadline is not None
+        )
+        category = self.app._template_timer_current_category()
         self.app._cancel_template_timer()
         self.refresh_timer_status()
-        self.app.set_status("Таймер шаблона остановлен.", "info")
+        action = "отменён" if pending else "остановлен"
+        if category:
+            self.app.set_status(
+                f"Таймер категории «{category}» {action}.", "info"
+            )
+        else:
+            self.app.set_status(f"Таймер шаблона {action}.", "info")
 
     # ------------------------------------------------------------------ CRUD callbacks
 

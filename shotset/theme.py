@@ -10,7 +10,7 @@ THEME_ORDER: tuple[str, ...] = (
     "sunset",
     "newyear",
     "redblack",
-    "turquoise",
+    "mono",
 )
 
 THEME_NAMES: dict[str, str] = {
@@ -21,8 +21,11 @@ THEME_NAMES: dict[str, str] = {
     "sunset": "Закат",
     "newyear": "Новогодняя",
     "redblack": "Красно-чёрная",
-    "turquoise": "Бирюзовая",
+    "mono": "Чёрно-белая",
 }
+
+# Удалённые темы: старые конфиги мягко переводим на их замену.
+LEGACY_THEME_ALIASES: dict[str, str] = {"turquoise": "mono"}
 
 THEMES: dict[str, dict[str, str]] = {
     "midnight": {
@@ -308,46 +311,47 @@ THEMES: dict[str, dict[str, str]] = {
         "switch_track": "#3D2424",
         "placeholder": "#9E9E9E",
     },
-    # Бирюзовая (светлая): бирюзовый фон и белые кнопки с тёмным текстом.
-    "turquoise": {
-        "bg": "#24BDB6",
-        "sidebar": "#2BC4BD",
-        "card": "#38C8C1",
-        "card_hover": "#45D0C9",
-        "card_border": "#8AE6E1",
-        "accent": "#043F3C",
-        "accent_hover": "#07524E",
-        "accent_soft": "#C9F4F0",
-        "text": "#042E2D",
-        "muted": "#053936",
-        "muted_dark": "#073D3A",
-        "success": "#044526",
-        "success_bg": "#C8F5DC",
-        "warning": "#573B00",
-        "warning_bg": "#FFEFC2",
-        "danger": "#7A0F0F",
-        "danger_bg": "#FFDADA",
-        "button": "#FFFFFF",
-        "button_hover": "#E6F8F6",
-        "input": "#F4FDFC",
-        "stroke": "#0C726D",
-        "footer": "#2BC4BD",
-        "scrollbar": "#0C7A75",
-        "scrollbar_hover": "#095F5B",
-        "footer_border": "#0F7E79",
-        "danger_hover": "#FFC4C4",
-        "on_accent": "#FFFFFF",
+    # Чёрно-белая: монохромная графитовая тема — чёрный фон, белые кнопки
+    # и акценты, серые границы и приглушённый текст.
+    "mono": {
+        "bg": "#050505",
+        "sidebar": "#0A0A0A",
+        "card": "#111111",
+        "card_hover": "#1A1A1A",
+        "card_border": "#2E2E2E",
+        "accent": "#FFFFFF",
+        "accent_hover": "#D9D9D9",
+        "accent_soft": "#262626",
+        "text": "#FAFAFA",
+        "muted": "#B3B3B3",
+        "muted_dark": "#808080",
+        "success": "#E5E5E5",
+        "success_bg": "#1F1F1F",
+        "warning": "#D4D4D4",
+        "warning_bg": "#262626",
+        "danger": "#F0F0F0",
+        "danger_bg": "#2B2B2B",
+        "button": "#1C1C1C",
+        "button_hover": "#2B2B2B",
+        "input": "#0B0B0B",
+        "stroke": "#333333",
+        "footer": "#070707",
+        "scrollbar": "#2E2E2E",
+        "scrollbar_hover": "#4A4A4A",
+        "footer_border": "#1F1F1F",
+        "danger_hover": "#3D3D3D",
+        "on_accent": "#0A0A0A",
         "primary": "#FFFFFF",
-        "primary_hover": "#E6F8F6",
-        "on_primary": "#053B38",
+        "primary_hover": "#E6E6E6",
+        "on_primary": "#0A0A0A",
         "seg_selected": "#FFFFFF",
-        "seg_selected_hover": "#F2FDFB",
-        "seg_unselected": "#BDEFEA",
-        "seg_unselected_hover": "#D6F6F3",
-        "seg_text": "#053B38",
+        "seg_selected_hover": "#E6E6E6",
+        "seg_unselected": "#1C1C1C",
+        "seg_unselected_hover": "#2B2B2B",
+        "seg_text": "#F5F5F5",
         "switch_knob": "#FFFFFF",
-        "switch_track": "#0C726D",
-        "placeholder": "#3F6663",
+        "switch_track": "#3A3A3A",
+        "placeholder": "#8C8C8C",
     },
 }
 
@@ -361,7 +365,8 @@ FONT_ICON = "Segoe UI Symbol"
 
 
 def normalize_theme(name: str | None) -> str:
-    return name if name in THEMES else DEFAULT_THEME
+    key = LEGACY_THEME_ALIASES.get(name, name)
+    return key if key in THEMES else DEFAULT_THEME
 
 
 def theme_label(name: str | None) -> str:
@@ -369,8 +374,8 @@ def theme_label(name: str | None) -> str:
 
 
 def theme_mode(name: str | None = None) -> str:
-    """Режим CustomTkinter для темы: «Бирюзовая» — светлая, остальные тёмные."""
-    return "light" if normalize_theme(name) == "turquoise" else "dark"
+    """Режим CustomTkinter для темы: все темы тёмные."""
+    return "dark"
 
 
 def apply_theme(name: str | None) -> str:
