@@ -229,6 +229,7 @@ class AppConfig:
     imgur_client_id: str = ""
     auto_link_on_group: bool = False  # сразу получать ссылку после сборки набора
     keep_temp_days: int = 7
+    autostart: bool = False  # запускать вместе с Windows
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -265,6 +266,7 @@ class AppConfig:
         self.keep_temp_days = max(1, min(365, int(self.keep_temp_days)))
         self.imgur_client_id = (self.imgur_client_id or "").strip()
         self.auto_link_on_group = bool(self.auto_link_on_group)
+        self.autostart = bool(self.autostart)
 
 
 def canonical_key(name: str) -> str:

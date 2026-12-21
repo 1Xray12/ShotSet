@@ -9,6 +9,7 @@ from tkinter import BooleanVar, StringVar, filedialog, messagebox
 import customtkinter as ctk
 from PIL import Image, ImageOps
 
+from . import autostart
 from .config import (
     AppConfig,
     hotkey_needs_modifier_warning,
@@ -103,6 +104,41 @@ class SettingsWindow(ModalBase):
             anchor="w",
         ).grid(row=row, column=0, sticky="w", padx=18, pady=(2, 12))
         row += 1
+
+        # General
+        general = self._section(scroll, "ОБЩИЕ НАСТРОЙКИ")
+        general.grid(row=row, column=0, sticky="ew", padx=12, pady=(0, 10))
+        row += 1
+        self.autostart_var = BooleanVar(value=autostart.is_enabled())
+        ctk.CTkCheckBox(
+            general,
+            text="Запускать ShotSet вместе с Windows",
+            variable=self.autostart_var,
+            onvalue=True,
+            offvalue=False,
+            font=font(11),
+            text_color=COLORS["text"],
+            fg_color=COLORS["accent"],
+            hover_color=COLORS["accent_hover"],
+            border_color=COLORS["stroke"],
+            checkmark_color=COLORS["on_accent"],
+            border_width=2,
+            corner_radius=5,
+            checkbox_width=20,
+            checkbox_height=20,
+        ).grid(row=1, column=0, columnspan=2, sticky="w", padx=16, pady=(6, 4))
+        ctk.CTkLabel(
+            general,
+            text="При входе в Windows ShotSet будет запускаться автоматически. "
+            "Запись добавляется в автозагрузку текущего пользователя Windows и "
+            "применяется после нажатия «Сохранить»; права администратора не нужны. "
+            "Снимите галочку, чтобы убрать ShotSet из автозагрузки.",
+            font=font(9),
+            text_color=COLORS["muted_dark"],
+            justify="left",
+            anchor="w",
+            wraplength=505,
+        ).grid(row=2, column=0, columnspan=2, sticky="w", padx=16, pady=(0, 12))
 
         # Appearance
         look = self._section(scroll, "ОФОРМЛЕНИЕ ИНТЕРФЕЙСА")
@@ -936,16 +972,55 @@ class SettingsWindow(ModalBase):
             imgur_client_id=self.client_entry.get().strip(),
             auto_link_on_group=bool(self.auto_link_var.get()),
             keep_temp_days=keep_days,
+            autostart=bool(self.autostart_var.get()),
         )
         try:
             cfg.validate()
         except Exception as exc:
             messagebox.showerror("Ошибка настроек", str(exc), parent=self)
             return
-        if self.app._apply_settings(cfg):
-            self.on_close()
-        else:
+        want_autostart = bool(self.autostart_var.get())
+        desired_command = autostart.launch_command(
+            self.app.paths.root, self.app.paths.app_dir
+        )
+        previous_command = autostart.registered_command()
+        autostart_changed = (
+            previous_command != desired_command
+            if want_autostart
+            else previous_command is not None
+        )
+        if autostart_changed:
+            try:
+                autostart.set_enabled(want_autostart, desired_command)
+            except autostart.AutostartError as exc:
+                messagebox.showerror(
+                    "Не удалось изменить автозапуск",
+                    f"{exc}\n\nОстальные настройки не сохранены.",
+                    parent=self,
+                )
+                return
+        try:
+            applied = self.app._apply_settings(cfg)
+        except Exception:
+            if autostart_changed:
+                try:
+                    autostart.set_enabled(
+                        previous_command is not None, previous_command or ""
+                    )
+                except autostart.AutostartError:
+                    pass
+            raise
+        if not applied:
+            if autostart_changed:
+                try:
+                    autostart.set_enabled(
+                        previous_command is not None, previous_command or ""
+                    )
+                except autostart.AutostartError:
+                    pass
             self._on_provider_change(self.provider_var.get())
+            return
+        self.on_close()
 
 
 class AddFramesDialog(ModalBase):

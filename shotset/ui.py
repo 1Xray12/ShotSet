@@ -4,6 +4,7 @@ import ctypes
 import logging
 import os
 import queue
+import sys
 import threading
 import time
 import tkinter as tk
@@ -54,7 +55,7 @@ from .widgets import FlatButton, MiniCheck
 
 log = logging.getLogger(__name__)
 
-APP_VERSION = "3.2"
+APP_VERSION = "3.5"
 SIDEBAR_WIDTH = 258
 BUFFER_COLS = 4
 DETAIL_COLS = 3
@@ -174,6 +175,8 @@ class ShotSetApp(ctk.CTk):
         self._template_timer_pending_title = ""
         self._template_timer_pending_category = ""
         self._template_paste_job = None
+        self._tray = None
+        self._tray_balloon_shown = False
         self._closing = False
 
         self.title("ShotSet — игровые отчёты")
@@ -186,6 +189,7 @@ class ShotSetApp(ctk.CTk):
         self._update_stats()
         self._start_hotkeys()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._start_tray()
         self.bind("<Control-comma>", lambda _e: self.open_settings())
         self.bind("<Map>", self._on_window_mapped, add="+")
         self.after(40, self._poll_events)
@@ -3126,6 +3130,77 @@ class ShotSetApp(ctk.CTk):
         except Exception as exc:
             messagebox.showerror("Не удалось открыть папку", str(exc), parent=self)
 
+    # ------------------------------------------------------------------ tray
+
+    def _start_tray(self) -> None:
+        if sys.platform != "win32" or getattr(self, "_tray", None) is not None:
+            return
+        try:
+            from .tray import TrayIcon
+
+            tray = TrayIcon(
+                tooltip=f"ShotSet {APP_VERSION} — игровые отчёты",
+                icon_path=self.paths.assets_dir / "app.ico",
+                on_action=self._on_tray_action,
+            )
+            if tray.start():
+                self._tray = tray
+                # Крестик прячет окно в трей; выход — через меню значка.
+                self.protocol("WM_DELETE_WINDOW", self._hide_to_tray)
+                log.info("Значок в трее запущен")
+            else:
+                log.warning(
+                    "Значок в трее недоступен: %s", tray.error or "неизвестная ошибка"
+                )
+        except Exception:
+            log.exception("Не удалось запустить значок в трее")
+
+    def _on_tray_action(self, action: str) -> None:
+        # Вызывается из потока трея — передаём действие в очередь UI.
+        try:
+            self.events.put(("tray_action", action))
+        except Exception:
+            log.debug("Не удалось передать действие трея: %s", action, exc_info=True)
+
+    def _dispatch_tray_action(self, action: str) -> None:
+        if action == "show":
+            self._show_main_window()
+        elif action == "hide":
+            self._hide_to_tray(notify=False)
+        elif action == "capture":
+            self.start_capture()
+        elif action == "group":
+            self.group_all()
+        elif action == "settings":
+            self._show_main_window()
+            self.open_settings()
+        elif action == "exit":
+            self._on_close()
+        else:
+            log.debug("Неизвестное действие трея: %r", action)
+
+    def _hide_to_tray(self, notify: bool = True) -> None:
+        if getattr(self, "_closing", False):
+            return
+        try:
+            if not self.winfo_exists():
+                return
+            self.withdraw()
+        except Exception:
+            log.exception("Не удалось скрыть окно в трей")
+            return
+        tray = getattr(self, "_tray", None)
+        if notify and tray is not None and not self._tray_balloon_shown:
+            self._tray_balloon_shown = True
+            try:
+                tray.notify(
+                    "ShotSet свёрнут в трей",
+                    "Значок ShotSet остался рядом с часами. Нажмите на него, "
+                    "чтобы открыть окно; выход — в меню значка.",
+                )
+            except Exception:
+                log.debug("Не удалось показать уведомление трея", exc_info=True)
+
     # ------------------------------------------------------------------ window toggle
 
     def _root_hwnd(self) -> int:
@@ -3308,6 +3383,8 @@ class ShotSetApp(ctk.CTk):
             self._finish_upload_error(event[1], event[2])
         elif kind == "hotkey_probe":
             pass
+        elif kind == "tray_action":
+            self._dispatch_tray_action(str(event[1]))
         else:
             log.debug("Неизвестное событие: %r", event)
 
@@ -3441,8 +3518,15 @@ class ShotSetApp(ctk.CTk):
     # ------------------------------------------------------------------ close
 
     def _on_close(self) -> None:
+        if getattr(self, "_closing", False):
+            return
         self._closing = True
         if self.uploading_sets:
+            try:
+                if self.state() in ("withdrawn", "iconic"):
+                    self._show_main_window()
+            except Exception:
+                pass
             if not messagebox.askyesno(
                 "Идёт загрузка",
                 "Загрузка ещё не завершена. Если закрыть приложение сейчас, "
@@ -3466,6 +3550,13 @@ class ShotSetApp(ctk.CTk):
                     timer_overlay.destroy()
                 except Exception:
                     log.debug("Не удалось уничтожить таймер-оверлей", exc_info=True)
+            tray = getattr(self, "_tray", None)
+            if tray is not None:
+                try:
+                    tray.stop()
+                except Exception:
+                    log.debug("Не удалось остановить значок трея", exc_info=True)
+                self._tray = None
             self._stop_hotkeys()
         finally:
             try:
