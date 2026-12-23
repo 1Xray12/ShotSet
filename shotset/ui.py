@@ -12,15 +12,18 @@ import webbrowser
 from collections import OrderedDict
 from pathlib import Path
 from tkinter import BooleanVar, Menu, messagebox
+from typing import Sequence
 
 import customtkinter as ctk
 from PIL import Image, ImageTk
 
 from .capture import CaptureService
-from .clipboard import copy_text_windows, send_ctrl_v
+from .clipboard import copy_text_windows, read_clipboard_photos, send_ctrl_v
 from .config import AppConfig, load_config, normalize_hotkey, parse_hotkey, save_config
+from .dnd import FileDropTarget
 from .fastscroll import FastScrollFrame
 from .hotkeys import GlobalHotkeyListener, HotkeyBinding
+from .importer import PhotoImporter
 from .overlay import CountdownOverlay, OverlayNotifier
 from .paths import (
     AppPaths,
@@ -55,12 +58,15 @@ from .widgets import FlatButton, MiniCheck
 
 log = logging.getLogger(__name__)
 
-APP_VERSION = "3.5"
+APP_VERSION = "3.6"
 SIDEBAR_WIDTH = 258
 BUFFER_COLS = 4
 DETAIL_COLS = 3
 HOME_PAGE_SIZE = 10
 DETAIL_PAGE_SIZE = 12
+# Если после добавления фото в наборе не больше этого числа кадров,
+# показываем весь набор и прокручиваем к добавленным в конец.
+IMPORT_REVEAL_LIMIT = 60
 CTK_THUMB_LIMIT = 320
 
 
@@ -177,6 +183,8 @@ class ShotSetApp(ctk.CTk):
         self._template_paste_job = None
         self._tray = None
         self._tray_balloon_shown = False
+        self._drop_target: FileDropTarget | None = None
+        self._import_busy = False
         self._closing = False
 
         self.title("ShotSet — игровые отчёты")
@@ -191,7 +199,9 @@ class ShotSetApp(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._start_tray()
         self.bind("<Control-comma>", lambda _e: self.open_settings())
+        self.bind("<Control-KeyPress>", self._on_control_key, add="+")
         self.bind("<Map>", self._on_window_mapped, add="+")
+        self._install_file_drop()
         self.after(40, self._poll_events)
         if self._photos_warning:
             self.set_status(self._photos_warning, "warning")
@@ -1606,6 +1616,17 @@ class ShotSetApp(ctk.CTk):
                 info_row, text, COLORS["accent_soft"], COLORS["accent"]
             ).pack(side="left", padx=(0, 6))
 
+        hint_row = tk.Frame(scroll, bg=bg)
+        hint_row.grid(row=4, column=0, sticky="ew", padx=30, pady=(7, 0))
+        tk.Label(
+            hint_row,
+            text="Добавить фото в набор: перетащите файлы в окно или нажмите Ctrl+V.",
+            font=font(9),
+            bg=bg,
+            fg=COLORS["muted_dark"],
+            anchor="w",
+        ).pack(side="left")
+
         if uploading:
             progress = ctk.CTkFrame(
                 scroll,
@@ -1614,7 +1635,7 @@ class ShotSetApp(ctk.CTk):
                 border_width=1,
                 border_color=COLORS["stroke"],
             )
-            progress.grid(row=4, column=0, sticky="ew", padx=30, pady=(12, 0))
+            progress.grid(row=5, column=0, sticky="ew", padx=30, pady=(12, 0))
             progress.grid_columnconfigure(0, weight=1)
             done, total, text = self.upload_progress.get(
                 frame_set.id, (0, max(1, frame_set.count + 1), "Загрузка…")
@@ -1637,7 +1658,7 @@ class ShotSetApp(ctk.CTk):
             self._detail_progress.set(done / total if total else 0)
             self._detail_progress.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 10))
 
-        body_row = 5 if uploading else 4
+        body_row = 6 if uploading else 5
         if not frame_set.frames:
             card_bg = COLORS["card"]
             empty = ctk.CTkFrame(
@@ -1657,7 +1678,7 @@ class ShotSetApp(ctk.CTk):
             ).pack(pady=(26, 3))
             tk.Label(
                 empty,
-                text="Добавьте кадры из буфера или удалите пустой набор.",
+                text="Перетащите фото в окно или нажмите Ctrl+V, чтобы добавить кадры, либо удалите пустой набор.",
                 font=font(11),
                 bg=card_bg,
                 fg=COLORS["muted"],
@@ -3043,6 +3064,231 @@ class ShotSetApp(ctk.CTk):
             self._refresh_content()
         return added
 
+    # ------------------------------------------------------------------ drag & drop / clipboard photos
+
+    def _install_file_drop(self) -> None:
+        if sys.platform != "win32" or self._drop_target is not None:
+            return
+        try:
+            hwnd = self._root_hwnd()
+            target = FileDropTarget(hwnd, self._on_files_dropped)
+            if target.install():
+                self._drop_target = target
+                log.info("Drag & drop фото включён (hwnd=%s)", hwnd)
+            else:
+                log.warning(
+                    "Drag & drop фото недоступен: %s",
+                    target.error or "неизвестная ошибка",
+                )
+        except Exception:
+            log.exception("Не удалось включить drag & drop фото")
+
+    def _remove_file_drop(self) -> None:
+        target = self._drop_target
+        self._drop_target = None
+        if target is None:
+            return
+        try:
+            target.uninstall()
+        except Exception:
+            log.debug("Не удалось отключить drag & drop", exc_info=True)
+
+    def _on_files_dropped(self, paths: list[str]) -> None:
+        # Вызывается из оконной процедуры: только ставим задачу в очередь,
+        # чтобы не перестраивать интерфейс внутри обработки сообщения Windows.
+        if self._closing:
+            return
+        try:
+            self.events.put(("photos_dropped", list(paths)))
+        except Exception:
+            log.debug("Не удалось поставить drag & drop в очередь", exc_info=True)
+
+    @staticmethod
+    def _is_text_input_widget(widget) -> bool:
+        if widget is None:
+            return False
+        try:
+            cls = str(widget.winfo_class())
+        except Exception:
+            return False
+        return cls in {
+            "Entry",
+            "TEntry",
+            "Text",
+            "Spinbox",
+            "TSpinbox",
+            "TCombobox",
+            "Listbox",
+        }
+
+    def _on_control_key(self, event):
+        try:
+            keycode = int(getattr(event, "keycode", 0) or 0)
+            keysym = str(getattr(event, "keysym", "") or "").lower()
+        except Exception:
+            return None
+        # VK_V = 0x56 не зависит от раскладки (Ctrl+V работает и в русской).
+        if keycode != 0x56 and keysym not in ("v", "cyrillic_em", "cyrillic_ve", "м"):
+            return None
+        return self._on_paste_shortcut(event)
+
+    def _on_paste_shortcut(self, event=None):
+        if (
+            self._closing
+            or self._active_tab != "screenshots"
+            or self._has_open_dialog()
+        ):
+            return None
+        widget = event.widget if event is not None else self.focus_get()
+        if self._is_text_input_widget(widget):
+            return None
+        frame_set = self.library.get_set(self.current_set_id or "")
+        if not frame_set:
+            self.set_status(
+                "Откройте нужный набор, затем перетащите фото или нажмите Ctrl+V.",
+                "warning",
+            )
+            return "break" if event is not None else None
+        if frame_set.id in self.uploading_sets:
+            self.set_status("Дождитесь завершения загрузки набора.", "warning")
+            return "break" if event is not None else None
+        if self._import_busy:
+            self.set_status("Фото уже добавляются, подождите…", "warning")
+            return "break" if event is not None else None
+        files, images = read_clipboard_photos()
+        if not files and not images:
+            self.set_status(
+                "В буфере обмена нет фото или файлов изображений.", "warning"
+            )
+        else:
+            self._import_photos(files=files, images=images, source="paste")
+        return "break" if event is not None else None
+
+    def _import_photos(
+        self,
+        *,
+        files: Sequence[str | Path] = (),
+        images: Sequence[Image.Image] = (),
+        source: str = "drop",
+    ) -> int:
+        if self._closing or self._active_tab != "screenshots" or self._has_open_dialog():
+            return 0
+        frame_set = self.library.get_set(self.current_set_id or "")
+        if not frame_set:
+            self.set_status(
+                "Откройте нужный набор, затем перетащите фото или нажмите Ctrl+V.",
+                "warning",
+            )
+            return 0
+        if frame_set.id in self.uploading_sets:
+            self.set_status("Дождитесь завершения загрузки набора.", "warning")
+            return 0
+        if self._import_busy:
+            self.set_status("Фото уже добавляются, подождите…", "warning")
+            return 0
+        file_list = [str(path) for path in files]
+        image_list = list(images)
+        total = len(file_list) + len(image_list)
+        if not total:
+            if source == "paste":
+                self.set_status(
+                    "В буфере обмена нет фото или файлов изображений.", "warning"
+                )
+            else:
+                self.set_status("Нечего добавить: файлы не переданы.", "warning")
+            return 0
+
+        self._import_busy = True
+        try:
+            self.set_status(f"Добавляю фото в набор ({total})…", "accent")
+            try:
+                self.update_idletasks()
+            except Exception:
+                pass
+            importer = PhotoImporter(self.paths, self.thumbs, self.config)
+            try:
+                batch = importer.import_batch(file_list, image_list, source=source)
+            except Exception:
+                log.exception("Непредвиденная ошибка импорта фото")
+                self.set_status("Не удалось добавить фото: непредвиденная ошибка.", "error")
+                return 0
+            if not batch.frames:
+                self._report_skipped_photos(batch.skipped)
+                return 0
+            try:
+                added, had_links = self.library.add_imported_frames(
+                    frame_set.id, batch.frames
+                )
+            except Exception:
+                log.exception("Не удалось сохранить добавленные фото в наборе")
+                importer.discard(batch.frames)
+                self.set_status(
+                    "Не удалось сохранить набор (library.json) — фото не добавлены.",
+                    "error",
+                )
+                return 0
+            added_ids = {f.id for f in added}
+            leftovers = [f for f in batch.frames if f.id not in added_ids]
+            if leftovers:
+                importer.discard(leftovers)
+            if not added:
+                self.set_status("Фото не добавлены.", "warning")
+                return 0
+            self._after_photos_added(frame_set.id, added, batch.skipped, had_links)
+            return len(added)
+        finally:
+            self._import_busy = False
+
+    def _report_skipped_photos(self, skipped) -> None:
+        if not skipped:
+            self.set_status("Фото не добавлены.", "warning")
+            return
+        first = skipped[0]
+        extra = f" (и ещё {len(skipped) - 1})" if len(skipped) > 1 else ""
+        self.set_status(
+            f"Фото не добавлены: {first.name} — {first.reason}{extra}.",
+            "warning",
+        )
+
+    def _after_photos_added(self, set_id: str, added: list[Frame], skipped, had_links: bool) -> None:
+        frame_set = self.library.get_set(set_id)
+        for frame in added:
+            self._drop_thumbs(frame.id)
+        reveal = bool(
+            frame_set is not None
+            and self.current_set_id == set_id
+            and frame_set.count <= IMPORT_REVEAL_LIMIT
+        )
+        if reveal and frame_set is not None:
+            self._detail_limit = frame_set.count
+        self._refresh_content()
+        count = len(added)
+        name = frame_set.name if frame_set is not None else "набор"
+        text = f"В набор «{name}» добавлено {count} {plural_frames(count)}."
+        if skipped:
+            first = skipped[0]
+            extra = f" и ещё {len(skipped) - 1}" if len(skipped) > 1 else ""
+            text += f" Пропущено {len(skipped)}: {first.name} — {first.reason}{extra}."
+        if had_links:
+            text += " Старая ссылка сброшена — получите новую."
+        kind = "warning" if (skipped or had_links) else "success"
+        self.set_status(text, kind)
+        if reveal:
+            try:
+                self.after_idle(self._scroll_detail_to_end)
+            except Exception:
+                pass
+
+    def _scroll_detail_to_end(self) -> None:
+        scroll = self._detail_scroll
+        if scroll is None or self._closing:
+            return
+        try:
+            if scroll.winfo_exists() and self.current_set_id is not None:
+                scroll.scroll_to_fraction(1.0)
+        except Exception:
+            log.debug("Не удалось прокрутить набор к добавленным кадрам", exc_info=True)
+
     def _open_viewer(self, frames: list[Frame], frame_id: str, title: str) -> None:
         if not frames:
             return
@@ -3385,6 +3631,8 @@ class ShotSetApp(ctk.CTk):
             pass
         elif kind == "tray_action":
             self._dispatch_tray_action(str(event[1]))
+        elif kind == "photos_dropped":
+            self._import_photos(files=list(event[1]), source="drop")
         else:
             log.debug("Неизвестное событие: %r", event)
 
@@ -3557,6 +3805,7 @@ class ShotSetApp(ctk.CTk):
                 except Exception:
                     log.debug("Не удалось остановить значок трея", exc_info=True)
                 self._tray = None
+            self._remove_file_drop()
             self._stop_hotkeys()
         finally:
             try:

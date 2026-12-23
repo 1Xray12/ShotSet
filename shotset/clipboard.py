@@ -2,8 +2,13 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import sys
 import time
 from ctypes import wintypes
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # pragma: no cover
+    from PIL import Image
 
 log = logging.getLogger(__name__)
 
@@ -63,6 +68,44 @@ def copy_text_windows(text: str) -> bool:
         if handle:
             _kernel32.GlobalFree(handle)
         _user32.CloseClipboard()
+
+
+def read_clipboard_photos() -> tuple[list[str], list["Image.Image"]]:
+    """Прочитать из буфера обмена фото для набора.
+
+    Поддерживаются:
+    * список скопированных в Проводнике файлов (CF_HDROP) — возвращаются пути;
+    * растровая картинка/снимок экрана (PNG или DIB) — возвращается PIL.Image.
+
+    Текст и пустой буфер дают ([], []). Если буфер занят другим приложением,
+    несколько раз пробуем открыть его повторно.
+    """
+    if sys.platform != "win32":
+        return [], []
+    from PIL import Image, ImageGrab
+
+    result = None
+    last_error: Exception | None = None
+    for attempt in range(6):
+        try:
+            result = ImageGrab.grabclipboard()
+            last_error = None
+            break
+        except OSError as exc:
+            last_error = exc
+            time.sleep(0.03 * (attempt + 1))
+        except Exception as exc:  # noqa: BLE001 - буфер обмена может быть любым
+            last_error = exc
+            break
+    if last_error is not None:
+        log.warning("Не удалось прочитать буфер обмена: %s", last_error)
+        return [], []
+    if isinstance(result, Image.Image):
+        return [], [result]
+    if isinstance(result, (list, tuple)):
+        files = [str(item) for item in result if isinstance(item, str) and item.strip()]
+        return files, []
+    return [], []
 
 
 # ------------------------------------------------------------------ Ctrl+V

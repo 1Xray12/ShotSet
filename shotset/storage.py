@@ -348,6 +348,59 @@ class Library:
         self.save()
         return len(frames)
 
+    def add_imported_frames(
+        self, set_id: str, frames: list[Frame]
+    ) -> tuple[list[Frame], bool]:
+        """Добавить в набор уже сохранённые фото (drag&drop / буфер обмена).
+
+        Возвращает (добавленные кадры, были ли у набора ссылки, которые устарели).
+        При ошибке записи library.json изменения в памяти откатываются.
+        """
+        frame_set = self.get_set(set_id)
+        if not frame_set or not frames:
+            return [], False
+        existing_ids = {f.id for f in self.all_frames()}
+        fresh: list[Frame] = []
+        seen: set[str] = set()
+        for frame in frames:
+            if frame.id in existing_ids or frame.id in seen:
+                continue
+            seen.add(frame.id)
+            fresh.append(frame)
+        if not fresh:
+            return [], False
+
+        had_links = frame_set.has_links
+        snapshot_frames = list(frame_set.frames)
+        snapshot_links = (
+            frame_set.album_url,
+            list(frame_set.last_links),
+            frame_set.link_mode,
+            frame_set.link_provider,
+            frame_set.uploaded_at,
+        )
+        frame_set.frames.extend(fresh)
+        frame_set.sort_frames()
+        frame_set.invalidate_links()
+        try:
+            self.write_manifest_if_saved(frame_set)
+            self.save()
+        except Exception:
+            frame_set.frames = snapshot_frames
+            (
+                frame_set.album_url,
+                frame_set.last_links,
+                frame_set.link_mode,
+                frame_set.link_provider,
+                frame_set.uploaded_at,
+            ) = snapshot_links
+            try:
+                self.write_manifest_if_saved(frame_set)
+            except Exception:
+                log.exception("Не удалось восстановить manifest.json после ошибки")
+            raise
+        return fresh, had_links
+
     def delete_set(self, set_id: str) -> FrameSet | None:
         frame_set = self.get_set(set_id)
         if not frame_set:
