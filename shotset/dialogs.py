@@ -13,7 +13,7 @@ from . import autostart
 from .config import (
     AppConfig,
     hotkey_needs_modifier_warning,
-    normalize_hotkey,
+    normalize_hotkey_list,
 )
 from .fastscroll import FastScrollFrame
 from .paths import resolve_photos_root
@@ -210,7 +210,9 @@ class SettingsWindow(ModalBase):
             "Alt+F8, Win+PrintScreen или одиночную F-клавишу. Подходят любые клавиши "
             "(буквы, цифры, F1–F24, цифровой блок, стрелки, знаки препинания, медиа-клавиши) "
             "и модификаторы Ctrl, Shift, Alt, Win. Esc отменяет запись, «Сброс» возвращает "
-            "стандарт. Все три хоткея должны различаться. Буквы и цифры без модификатора "
+            "стандарт. Чтобы добавить ещё одну клавишу к тому же действию (например, F8 и Num0), "
+            "нажмите на поле снова и введите её. Клавиши трёх действий не должны повторяться. "
+            "Буквы и цифры без модификатора "
             "лучше не назначать — они перехватываются во всех программах. RegisterHotKey "
             "работает поверх полноэкранных и borderless-игр; если клавиша занята или игра "
             "запущена от администратора, запустите ShotSet от имени администратора.",
@@ -922,28 +924,43 @@ class SettingsWindow(ModalBase):
                 except Exception:
                     pass
         try:
-            cap_norm = normalize_hotkey(self.cap_recorder.get())
-            grp_norm = normalize_hotkey(self.grp_recorder.get())
-            tgl_norm = normalize_hotkey(self.tgl_recorder.get())
+            cap_keys = normalize_hotkey_list(self.cap_recorder.get())
+            grp_keys = normalize_hotkey_list(self.grp_recorder.get())
+            tgl_keys = normalize_hotkey_list(self.tgl_recorder.get())
         except ValueError as exc:
             messagebox.showerror("Ошибка хоткея", str(exc), parent=self)
             return
-        if len({cap_norm, grp_norm, tgl_norm}) < 3:
+        if not (cap_keys and grp_keys and tgl_keys):
+            messagebox.showerror(
+                "Хоткей не задан",
+                "У каждого из трёх действий должна быть хотя бы одна клавиша.",
+                parent=self,
+            )
+            return
+        cap_norm = ", ".join(cap_keys)
+        grp_norm = ", ".join(grp_keys)
+        tgl_norm = ", ".join(tgl_keys)
+        all_keys = cap_keys + grp_keys + tgl_keys
+        if len(set(all_keys)) != len(all_keys):
             messagebox.showerror(
                 "Хоткеи совпадают",
-                "Клавиши съёмки, сборки набора и показа/скрытия окна должны различаться.",
+                "Клавиши съёмки, сборки набора и показа/скрытия окна не должны повторяться.",
                 parent=self,
             )
             return
         risky = [
             norm
-            for norm in (cap_norm, grp_norm, tgl_norm)
+            for norm in all_keys
             if hotkey_needs_modifier_warning(norm)
         ]
         if risky:
+            if len(risky) == 1:
+                subject = f"Клавиша {risky[0]} назначена"
+            else:
+                subject = f"Клавиши {', '.join(risky)} назначены"
             proceed = messagebox.askyesno(
                 "Хоткей без модификатора",
-                "Клавиши " + ", ".join(risky) + " назначены без Ctrl / Shift / Alt / Win.\n\n"
+                subject + " без Ctrl / Shift / Alt / Win.\n\n"
                 "Такая клавиша будет перехватываться во всех программах, пока ShotSet "
                 "запущен, и может мешать печатать или работать в играх.\n\n"
                 "Всё равно сохранить?",

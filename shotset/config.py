@@ -249,9 +249,11 @@ class AppConfig:
 
     def validate(self) -> None:
         self.theme = normalize_theme(self.theme)
-        self.capture_hotkey = parse_hotkey(self.capture_hotkey)[2]
-        self.group_hotkey = parse_hotkey(self.group_hotkey)[2]
-        self.toggle_hotkey = parse_hotkey(self.toggle_hotkey)[2]
+        for field_name in ("capture_hotkey", "group_hotkey", "toggle_hotkey"):
+            text = normalize_hotkeys(getattr(self, field_name))
+            if not text:
+                raise ValueError("Хоткей не задан")
+            setattr(self, field_name, text)
         if self.capture_monitor not in ("primary", "all"):
             self.capture_monitor = "primary"
         if self.image_format not in FORMATS:
@@ -348,6 +350,75 @@ def parse_hotkey(text: str) -> tuple[int, int, str]:
 
 def normalize_hotkey(text: str) -> str:
     return parse_hotkey(text)[2]
+
+
+HOTKEY_SEPARATOR = ", "
+
+
+def split_hotkeys(value) -> list[str]:
+    """Разбить строку/список на отдельные хоткеи.
+
+    В JSON и config.json поддерживаются как строка с разделителем-запятой
+    («F3, Num6»), так и список строк (["F3", "Num6"]). Пустые элементы
+    отбрасываются; порядок сохраняется.
+    """
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        parts: list[str] = []
+        for item in value:
+            parts.extend(split_hotkeys(item))
+        return parts
+    text = str(value).strip()
+    if not text:
+        return []
+    if text == ",":
+        # Одиночная запятая — клавиша «Comma» (псевдоним из ручного config.json).
+        return [","]
+    parts: list[str] = []
+    current: list[str] = []
+    for ch in text:
+        # Запятая сразу после «+» — это сама клавиша Comma (Ctrl+,), а не разделитель.
+        if ch == "," and not (current and current[-1] == "+"):
+            part = "".join(current).strip()
+            if part:
+                parts.append(part)
+            current = []
+        else:
+            current.append(ch)
+    tail = "".join(current).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def parse_hotkeys(value) -> list[tuple[int, int, str]]:
+    """Разобрать один или несколько хоткеев в уникальные (mods, vk, текст)."""
+    result: list[tuple[int, int, str]] = []
+    seen: set[str] = set()
+    for part in split_hotkeys(value):
+        item = parse_hotkey(part)
+        normalized = item[2]
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        result.append(item)
+    return result
+
+
+def normalize_hotkey_list(value) -> list[str]:
+    """Нормализовать и дедуплицировать список клавиш, сохранив порядок."""
+    return [item[2] for item in parse_hotkeys(value)]
+
+
+def normalize_hotkeys(value) -> str:
+    """Каноническая строка одного или нескольких хоткеев через «, »."""
+    return HOTKEY_SEPARATOR.join(normalize_hotkey_list(value))
+
+
+def format_hotkey_list(values) -> str:
+    """Отформатировать переданные клавиши как каноническую строку."""
+    return normalize_hotkeys(values)
 
 
 def hotkey_needs_modifier_warning(text: str) -> bool:

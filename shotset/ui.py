@@ -19,7 +19,14 @@ from PIL import Image, ImageTk
 
 from .capture import CaptureService
 from .clipboard import copy_text_windows, read_clipboard_photos, send_ctrl_v
-from .config import AppConfig, load_config, normalize_hotkey, parse_hotkey, save_config
+from .config import (
+    AppConfig,
+    load_config,
+    normalize_hotkey_list,
+    normalize_hotkeys,
+    parse_hotkey,
+    save_config,
+)
 from .dnd import FileDropTarget
 from .fastscroll import FastScrollFrame
 from .hotkeys import GlobalHotkeyListener, HotkeyBinding
@@ -58,7 +65,7 @@ from .widgets import FlatButton, MiniCheck
 
 log = logging.getLogger(__name__)
 
-APP_VERSION = "3.6"
+APP_VERSION = "3.7"
 SIDEBAR_WIDTH = 258
 BUFFER_COLS = 4
 DETAIL_COLS = 3
@@ -612,9 +619,9 @@ class ShotSetApp(ctk.CTk):
 
     def _update_hotkey_labels(self) -> None:
         try:
-            cap = normalize_hotkey(self.config.capture_hotkey)
-            grp = normalize_hotkey(self.config.group_hotkey)
-            tgl = normalize_hotkey(self.config.toggle_hotkey)
+            cap = normalize_hotkeys(self.config.capture_hotkey)
+            grp = normalize_hotkeys(self.config.group_hotkey)
+            tgl = normalize_hotkeys(self.config.toggle_hotkey)
         except ValueError:
             cap, grp, tgl = (
                 self.config.capture_hotkey,
@@ -3642,13 +3649,28 @@ class ShotSetApp(ctk.CTk):
         self._stop_hotkeys()
         bindings: list[HotkeyBinding] = []
         self._hotkey_parse_error = None
+        template_warnings: list[str] = []
+        used: set[str] = set()
         try:
-            cap_mods, cap_vk, _ = parse_hotkey(self.config.capture_hotkey)
-            grp_mods, grp_vk, _ = parse_hotkey(self.config.group_hotkey)
-            tgl_mods, tgl_vk, _ = parse_hotkey(self.config.toggle_hotkey)
-            bindings.append(HotkeyBinding(1, "capture", cap_mods, cap_vk))
-            bindings.append(HotkeyBinding(2, "group", grp_mods, grp_vk))
-            bindings.append(HotkeyBinding(3, "toggle_window", tgl_mods, tgl_vk))
+            global_groups = [
+                ("capture", normalize_hotkey_list(self.config.capture_hotkey)),
+                ("group", normalize_hotkey_list(self.config.group_hotkey)),
+                ("toggle_window", normalize_hotkey_list(self.config.toggle_hotkey)),
+            ]
+            if any(not keys for _action, keys in global_groups):
+                raise ValueError("Хоткей не задан")
+            next_id = 1
+            for action, keys in global_groups:
+                for key in keys:
+                    mods, vk, _ = parse_hotkey(key)
+                    if key in used:
+                        template_warnings.append(
+                            f"{key}: клавиша уже занята другим действием ShotSet — пропущено"
+                        )
+                        continue
+                    used.add(key)
+                    bindings.append(HotkeyBinding(next_id, action, mods, vk))
+                    next_id += 1
         except Exception as exc:
             log.exception("Не удалось разобрать хоткеи")
             self._hotkey_parse_error = str(exc)
@@ -3659,24 +3681,13 @@ class ShotSetApp(ctk.CTk):
         # Хоткеи шаблонов регистрируются после основных. Дубликаты, пустые и
         # некорректные значения пропускаются с предупреждением, а не роняют
         # регистрацию остальных клавиш.
-        used: set[str] = set()
-        for value in (
-            self.config.capture_hotkey,
-            self.config.group_hotkey,
-            self.config.toggle_hotkey,
-        ):
-            try:
-                used.add(normalize_hotkey(value))
-            except (ValueError, TypeError):
-                pass
-        template_warnings: list[str] = []
         template_bindings: list[HotkeyBinding] = []
         try:
             entries, warnings = collect_hotkeys(
                 self.templates_store.settings, self.templates_store.templates
             )
             template_warnings.extend(warnings)
-            next_id = 10
+            next_id = max(next_id, 10)
             for action, hotkey in entries:
                 if hotkey in used:
                     template_warnings.append(

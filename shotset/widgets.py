@@ -5,7 +5,13 @@ import sys
 import tkinter as tk
 from tkinter import BooleanVar
 
-from .config import MODIFIER_ORDER, key_from_event, normalize_hotkey
+from .config import (
+    MODIFIER_ORDER,
+    format_hotkey_list,
+    key_from_event,
+    normalize_hotkey,
+    normalize_hotkey_list,
+)
 from .theme import COLORS, font
 
 if sys.platform == "win32":
@@ -256,6 +262,9 @@ class HotkeyRecorder(tk.Frame):
     Принимает любые клавиши (буквы, цифры, F1–F24, цифровой блок,
     стрелки, знаки препинания, медиа-клавиши и т.д.) вместе с
     модификаторами Ctrl / Shift / Alt / Win. Esc отменяет запись.
+    В режиме multiple=True (по умолчанию) каждое следующее нажатие
+    добавляет ещё одну клавишу к тому же действию; повтор уже
+    назначенной клавиши игнорируется.
     """
 
     IDLE_TEXT = "Нажмите сочетание…"
@@ -265,24 +274,29 @@ class HotkeyRecorder(tk.Frame):
     def __init__(
         self,
         master,
-        value: str,
+        value,
         *,
         on_change=None,
         on_recording_change=None,
         width: int = 210,
         allow_empty: bool = False,
+        multiple: bool = True,
     ):
         self._allow_empty = bool(allow_empty)
+        self._multiple = bool(multiple)
         self._on_recording_change = on_recording_change
-        text = str(value or "").strip()
-        if not text and self._allow_empty:
-            initial = ""
-        else:
-            try:
-                initial = normalize_hotkey(text)
-            except ValueError:
-                initial = text
+        text = str(value or "").strip() if not isinstance(value, (list, tuple)) else ""
+        initial_values: list[str] = []
+        try:
+            initial_values = normalize_hotkey_list(value)
+            initial = format_hotkey_list(initial_values)
+        except ValueError:
+            initial = text or (", ".join(str(v) for v in value) if isinstance(value, (list, tuple)) else "")
         self._value = initial
+        self._values = initial_values
+        if initial and not self._values:
+            # Некорректное значение из старого/рукописного файла показываем как есть.
+            self._values = []
         self._on_change = on_change
         self._recording = False
         self._pressed_mods: set[str] = set()
@@ -324,13 +338,17 @@ class HotkeyRecorder(tk.Frame):
     def get(self) -> str:
         return self._value
 
-    def set_value(self, value: str, *, notify: bool = True) -> None:
-        raw = str(value or "").strip()
-        if not raw and self._allow_empty:
-            normalized = ""
-        else:
-            normalized = normalize_hotkey(raw)
+    def get_values(self) -> list[str]:
+        return list(self._values)
+
+    def set_value(self, value, *, notify: bool = True) -> None:
+        raw = value if isinstance(value, (list, tuple)) else str(value or "").strip()
+        values = normalize_hotkey_list(raw)
+        if not values and not self._allow_empty:
+            raise ValueError("Хоткей не задан")
+        normalized = format_hotkey_list(values)
         changed = normalized != self._value
+        self._values = values
         self._value = normalized
         self._stop_recording()
         if notify and changed and self._on_change is not None:
@@ -354,11 +372,18 @@ class HotkeyRecorder(tk.Frame):
     def _show_value(self) -> None:
         try:
             if self._value:
-                self._label.configure(text=self._value, fg=COLORS["text"])
+                text = self._value
+                size = 10
+                if len(text) > 18:
+                    size = 8
+                elif len(text) > 15:
+                    size = 9
+                self._label.configure(text=text, fg=COLORS["text"], font=font(size))
             else:
                 self._label.configure(
                     text=self.EMPTY_TEXT if self._allow_empty else "",
                     fg=COLORS["muted_dark"],
+                    font=font(10),
                 )
             self._set_border(COLORS["stroke"])
         except Exception:
@@ -484,11 +509,20 @@ class HotkeyRecorder(tk.Frame):
         except ValueError:
             self._flash_error()
             return "break"
-        self._value = normalized
+        if self._multiple and normalized in self._values:
+            self._stop_recording()
+            return "break"
+        if self._multiple:
+            new_values = list(self._values) + [normalized]
+        else:
+            new_values = [normalized]
+        value_text = format_hotkey_list(new_values)
+        self._values = new_values
+        self._value = value_text
         self._stop_recording()
         if self._on_change is not None:
             try:
-                self._on_change(normalized)
+                self._on_change(value_text)
             except Exception:
                 pass
         return "break"

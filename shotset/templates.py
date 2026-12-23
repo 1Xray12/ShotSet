@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
 
-from .config import normalize_hotkey
+from .config import normalize_hotkey_list, normalize_hotkeys
 
 log = logging.getLogger(__name__)
 
@@ -28,12 +28,9 @@ def new_template_id() -> str:
     return f"tpl_{datetime.now():%Y%m%d_%H%M%S}_{secrets.token_hex(3)}"
 
 
-def normalize_optional_hotkey(value: str | None) -> str:
-    """Нормализовать хоткей; пустая строка означает «клавиша не назначена»."""
-    text = (value or "").strip()
-    if not text:
-        return ""
-    return normalize_hotkey(text)
+def normalize_optional_hotkey(value: str | list[str] | None) -> str:
+    """Нормализовать один или несколько хоткеев; пусто — «не назначено»."""
+    return normalize_hotkeys(value)
 
 
 @dataclass
@@ -50,7 +47,7 @@ class TextTemplate:
             id=str(data.get("id") or new_template_id()),
             title=str(data.get("title") or "Без названия"),
             text=str(data.get("text") or ""),
-            hotkey=str(data.get("hotkey") or ""),
+            hotkey=data.get("hotkey") if data.get("hotkey") is not None else "",
             group=str(data.get("group") or ""),
         )
         try:
@@ -186,19 +183,18 @@ def collect_hotkeys(
     seen: dict[str, str] = {}
     for action, raw, label in entries:
         try:
-            normalized = normalize_optional_hotkey(raw)
-        except ValueError:
+            keys = normalize_hotkey_list(raw)
+        except (ValueError, TypeError):
             warnings.append(f"{label}: неизвестная клавиша «{raw}» — пропущено")
             continue
-        if not normalized:
-            continue
-        if normalized in seen:
-            warnings.append(
-                f"{label}: клавиша {normalized} уже занята ({seen[normalized]}) — пропущено"
-            )
-            continue
-        seen[normalized] = label
-        result.append((action, normalized))
+        for normalized in keys:
+            if normalized in seen:
+                warnings.append(
+                    f"{label}: клавиша {normalized} уже занята ({seen[normalized]}) — пропущено"
+                )
+                continue
+            seen[normalized] = label
+            result.append((action, normalized))
     return result, warnings
 
 

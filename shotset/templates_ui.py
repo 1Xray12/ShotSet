@@ -6,7 +6,10 @@ from tkinter import BooleanVar, StringVar, messagebox
 
 import customtkinter as ctk
 
-from .config import hotkey_needs_modifier_warning, normalize_hotkey
+from .config import (
+    hotkey_needs_modifier_warning,
+    normalize_hotkey_list,
+)
 from .emoji import EMOJI_CATEGORIES, color_emoji_image, emoji_font
 from .fastscroll import FastScrollFrame
 from .templates import normalize_optional_hotkey
@@ -88,7 +91,7 @@ class TemplatesView(ctk.CTkFrame):
         ).pack(anchor="w", pady=(1, 0))
         tk.Label(
             left,
-            text="Личная клавиша для каждого шаблона или перебор глобальными клавишами с мини-оверлеем.",
+            text="Личная клавиша (или несколько) для каждого шаблона и перебор глобальными клавишами с мини-оверлеем.",
             bg=bg,
             fg=COLORS["muted"],
             font=font(10),
@@ -231,7 +234,9 @@ class TemplatesView(ctk.CTkFrame):
 
         tk.Label(
             settings_card,
-            text="Нажмите на поле и введите клавишу (Esc — отмена). Пустое поле — клавиша не назначена. "
+            text="Нажмите на поле и введите клавишу (Esc — отмена). Чтобы добавить ещё одну клавишу "
+            "к тому же действию (например, F3 и Num6), нажмите на поле снова и введите её. "
+            "Пустое поле — клавиша не назначена; × очищает все клавиши. "
             "«Сменить категорию» переключает категории по кругу (Все → … → Все); пока выбрана категория, "
             "«Следующий/Предыдущий» и автопереход не выходят за её пределы. "
             "«Убрать таймер» сбрасывает таймер или отложенный старт (по умолчанию не назначена); "
@@ -273,6 +278,7 @@ class TemplatesView(ctk.CTkFrame):
             row,
             value,
             allow_empty=True,
+            multiple=True,
             width=128,
             on_change=lambda val, f=field: self._global_hotkey_changed(f, val),
             on_recording_change=lambda active: self._on_recorder_recording(recorder, active),
@@ -620,6 +626,7 @@ class TemplatesView(ctk.CTkFrame):
             key_row,
             "",
             allow_empty=True,
+            multiple=True,
             width=118,
             on_recording_change=lambda active: self._on_recorder_recording(
                 self.item_hotkey, active
@@ -1399,39 +1406,45 @@ class TemplatesView(ctk.CTkFrame):
             if not self._active_recorders:
                 self.app._set_template_recording(False)
 
-    def _find_hotkey_conflict(self, hotkey: str, exclude_template_id: str | None = None) -> str:
+    def _find_hotkey_conflict(
+        self,
+        hotkey,
+        exclude_template_id: str | None = None,
+        exclude_field: str | None = None,
+    ) -> str:
         try:
-            norm = normalize_optional_hotkey(hotkey)
-        except ValueError:
+            keys = normalize_hotkey_list(hotkey)
+        except (ValueError, TypeError):
             return ""
-        if not norm:
+        if not keys:
             return ""
+
+        def overlaps(value) -> bool:
+            try:
+                other = set(normalize_hotkey_list(value))
+            except (ValueError, TypeError):
+                return False
+            return any(key in other for key in keys)
+
         cfg = self.app.config
         for label, value in (
             ("съёмка экрана", cfg.capture_hotkey),
             ("сборка набора", cfg.group_hotkey),
             ("показ/скрытие окна", cfg.toggle_hotkey),
         ):
-            try:
-                if normalize_hotkey(value) == norm:
-                    return label
-            except (ValueError, TypeError):
-                continue
+            if overlaps(value):
+                return label
         settings = self.store.settings
         for field, label in _GLOBAL_KEY_LABELS.items():
-            try:
-                if normalize_optional_hotkey(getattr(settings, field)) == norm:
-                    return f"глобальная клавиша «{label}»"
-            except (ValueError, TypeError):
+            if field == exclude_field:
                 continue
+            if overlaps(getattr(settings, field)):
+                return f"глобальная клавиша «{label}»"
         for tpl in self.store.templates:
             if tpl.id == exclude_template_id:
                 continue
-            try:
-                if normalize_optional_hotkey(tpl.hotkey) == norm:
-                    return f"шаблон «{tpl.title}»"
-            except (ValueError, TypeError):
-                continue
+            if overlaps(tpl.hotkey):
+                return f"шаблон «{tpl.title}»"
         return ""
 
     def _revert_global_recorder(self, field: str) -> None:
@@ -1449,25 +1462,40 @@ class TemplatesView(ctk.CTkFrame):
         if self._loading:
             return
         try:
-            norm = normalize_optional_hotkey(value)
+            keys = normalize_hotkey_list(value)
+            norm = ", ".join(keys)
         except ValueError as exc:
             messagebox.showerror("Ошибка хоткея", str(exc), parent=self.winfo_toplevel())
             self._revert_global_recorder(field)
             return
-        conflict = self._find_hotkey_conflict(norm)
+        conflict = self._find_hotkey_conflict(norm, exclude_field=field)
         if conflict:
+            subject = f"Клавиши {norm}" if len(keys) > 1 else f"Клавиша {norm}"
+            verb = "уже используются" if len(keys) > 1 else "уже используется"
             messagebox.showerror(
                 "Хоткей уже занят",
-                f"Клавиша {norm} уже используется: {conflict}.\n"
+                f"{subject} {verb}: {conflict}.\n"
                 "Выберите другую или очистите поле.",
                 parent=self.winfo_toplevel(),
             )
             self._revert_global_recorder(field)
             return
-        if norm and hotkey_needs_modifier_warning(norm):
+        old_keys = set(normalize_hotkey_list(getattr(self.store.settings, field)))
+        risky = [
+            key
+            for key in keys
+            if key not in old_keys and hotkey_needs_modifier_warning(key)
+        ]
+        if risky:
+            subject = (
+                f"Клавиши {', '.join(risky)}"
+                if len(risky) > 1
+                else f"Клавиша {risky[0]}"
+            )
+            verb = "назначены" if len(risky) > 1 else "назначена"
             proceed = messagebox.askyesno(
                 "Хоткей без модификатора",
-                f"Клавиша {norm} назначена без Ctrl / Shift / Alt / Win.\n\n"
+                f"{subject} {verb} без Ctrl / Shift / Alt / Win.\n\n"
                 "Она будет перехватываться во всех программах, пока ShotSet запущен, "
                 "и может мешать печатать или работать в играх.\n\nВсё равно сохранить?",
                 parent=self.winfo_toplevel(),
@@ -1482,7 +1510,10 @@ class TemplatesView(ctk.CTkFrame):
             self._update_category_bar()
         label = _GLOBAL_KEY_LABELS[field]
         if norm:
-            self.app.set_status(f"Клавиша «{label}» сохранена: {norm}.", "success")
+            if len(keys) > 1:
+                self.app.set_status(f"Клавиши «{label}» сохранены: {norm}.", "success")
+            else:
+                self.app.set_status(f"Клавиша «{label}» сохранена: {norm}.", "success")
         else:
             self.app.set_status(f"Клавиша «{label}» очищена.", "info")
 
@@ -1741,24 +1772,36 @@ class TemplatesView(ctk.CTkFrame):
                 pass
             return
         try:
-            hotkey = normalize_optional_hotkey(hotkey_raw)
+            hotkey_keys = normalize_hotkey_list(hotkey_raw)
+            hotkey = ", ".join(hotkey_keys)
         except ValueError as exc:
             messagebox.showerror("Ошибка хоткея", str(exc), parent=parent)
             return
         if hotkey:
             conflict = self._find_hotkey_conflict(hotkey, exclude_template_id=self._editing_id)
             if conflict:
+                subject = f"Клавиши {hotkey}" if len(hotkey_keys) > 1 else f"Клавиша {hotkey}"
+                verb = "уже используются" if len(hotkey_keys) > 1 else "уже используется"
                 messagebox.showerror(
                     "Хоткей уже занят",
-                    f"Клавиша {hotkey} уже используется: {conflict}.\n"
+                    f"{subject} {verb}: {conflict}.\n"
                     "Выберите другую или очистите поле.",
                     parent=parent,
                 )
                 return
-            if hotkey_needs_modifier_warning(hotkey):
+            risky = [
+                key for key in hotkey_keys if hotkey_needs_modifier_warning(key)
+            ]
+            if risky:
+                subject = (
+                    f"Клавиши {', '.join(risky)}"
+                    if len(risky) > 1
+                    else f"Клавиша {risky[0]}"
+                )
+                verb = "назначены" if len(risky) > 1 else "назначена"
                 proceed = messagebox.askyesno(
                     "Хоткей без модификатора",
-                    f"Клавиша {hotkey} назначена без Ctrl / Shift / Alt / Win.\n\n"
+                    f"{subject} {verb} без Ctrl / Shift / Alt / Win.\n\n"
                     "Такая клавиша будет перехватываться во всех программах, пока ShotSet "
                     "запущен, и может мешать печатать или работать в играх.\n\nВсё равно сохранить?",
                     parent=parent,
