@@ -14,6 +14,19 @@ log = logging.getLogger(__name__)
 
 TEMPLATES_VERSION = 1
 PASTE_MODES = ("copy", "paste")
+AUTO_CAPTURE_DELAY_DEFAULT = 3
+AUTO_CAPTURE_DELAY_MAX = 600
+
+
+def normalize_auto_capture_delay(value: object) -> int:
+    """Задержка автоскриншота шаблона в секундах (0–600)."""
+    try:
+        delay = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        delay = AUTO_CAPTURE_DELAY_DEFAULT
+    return max(0, min(AUTO_CAPTURE_DELAY_MAX, delay))
+
+
 # Стандартные глобальные клавиши режима «перебор + вставка». F8/F9/F10 заняты
 # скриншотами, поэтому здесь соседние F5/F6/F7; любую можно очистить или сменить.
 DEFAULT_NEXT_HOTKEY = "F6"
@@ -40,6 +53,10 @@ class TextTemplate:
     text: str
     hotkey: str = ""
     group: str = ""
+    # Необязательные действия после применения шаблона.
+    auto_capture: bool = False
+    auto_capture_delay_seconds: int = AUTO_CAPTURE_DELAY_DEFAULT
+    auto_group: bool = False
 
     @classmethod
     def from_dict(cls, data: dict) -> "TextTemplate":
@@ -49,6 +66,11 @@ class TextTemplate:
             text=str(data.get("text") or ""),
             hotkey=data.get("hotkey") if data.get("hotkey") is not None else "",
             group=str(data.get("group") or ""),
+            auto_capture=bool(data.get("auto_capture", False)),
+            auto_capture_delay_seconds=normalize_auto_capture_delay(
+                data.get("auto_capture_delay_seconds", AUTO_CAPTURE_DELAY_DEFAULT)
+            ),
+            auto_group=bool(data.get("auto_group", False)),
         )
         try:
             tpl.hotkey = normalize_optional_hotkey(tpl.hotkey)
@@ -64,6 +86,11 @@ class TextTemplate:
             "text": self.text,
             "hotkey": self.hotkey,
             "group": self.group,
+            "auto_capture": bool(self.auto_capture),
+            "auto_capture_delay_seconds": normalize_auto_capture_delay(
+                self.auto_capture_delay_seconds
+            ),
+            "auto_group": bool(self.auto_group),
         }
 
 
@@ -538,7 +565,16 @@ class TemplateStore:
 
     # ---------- CRUD ----------
 
-    def add(self, title: str, text: str, hotkey: str = "", group: str = "") -> TextTemplate:
+    def add(
+        self,
+        title: str,
+        text: str,
+        hotkey: str = "",
+        group: str = "",
+        auto_capture: bool = False,
+        auto_capture_delay_seconds: int = AUTO_CAPTURE_DELAY_DEFAULT,
+        auto_group: bool = False,
+    ) -> TextTemplate:
         template_id = new_template_id()
         while self.get(template_id) is not None:
             template_id = new_template_id()
@@ -548,6 +584,11 @@ class TemplateStore:
             text=text or "",
             hotkey=normalize_optional_hotkey(hotkey),
             group=(group or "").strip(),
+            auto_capture=bool(auto_capture),
+            auto_capture_delay_seconds=normalize_auto_capture_delay(
+                auto_capture_delay_seconds
+            ),
+            auto_group=bool(auto_group),
         )
         self.templates.append(tpl)
         if self.active_index < 0:
@@ -565,6 +606,9 @@ class TemplateStore:
         text: str,
         hotkey: str = "",
         group: str = "",
+        auto_capture: bool = False,
+        auto_capture_delay_seconds: int = AUTO_CAPTURE_DELAY_DEFAULT,
+        auto_group: bool = False,
     ) -> TextTemplate | None:
         tpl = self.get(template_id)
         if tpl is None:
@@ -573,6 +617,11 @@ class TemplateStore:
         tpl.text = text or ""
         tpl.hotkey = normalize_optional_hotkey(hotkey)
         tpl.group = (group or "").strip()
+        tpl.auto_capture = bool(auto_capture)
+        tpl.auto_capture_delay_seconds = normalize_auto_capture_delay(
+            auto_capture_delay_seconds
+        )
+        tpl.auto_group = bool(auto_group)
         if self.active_category and self.active_category not in self.categories():
             self.active_category = ""
         self._ensure_active_in_category()

@@ -12,7 +12,11 @@ from .config import (
 )
 from .emoji import EMOJI_CATEGORIES, color_emoji_image, emoji_font
 from .fastscroll import FastScrollFrame
-from .templates import normalize_optional_hotkey
+from .templates import (
+    AUTO_CAPTURE_DELAY_DEFAULT,
+    AUTO_CAPTURE_DELAY_MAX,
+    normalize_optional_hotkey,
+)
 from .theme import COLORS, font
 from .widgets import FlatButton, HotkeyRecorder
 
@@ -320,6 +324,18 @@ class TemplatesView(ctk.CTkFrame):
             checkbox_height=18,
         )
 
+    def _update_auto_capture_entry_state(self) -> None:
+        """Поле задержки автоскриншота активно только при включённой галочке."""
+        try:
+            enabled = bool(self.auto_capture_var.get())
+            self.auto_capture_delay_entry.configure(
+                state="normal" if enabled else "disabled",
+                fg_color=COLORS["input"] if enabled else COLORS["card_hover"],
+                border_color=COLORS["stroke"],
+            )
+        except Exception:
+            log.debug("Не удалось обновить поле задержки автоскриншота", exc_info=True)
+
     def _radio(self, parent, text: str, value: str) -> ctk.CTkRadioButton:
         return ctk.CTkRadioButton(
             parent,
@@ -563,7 +579,7 @@ class TemplatesView(ctk.CTkFrame):
         form.grid(row=1, column=0, sticky="nsew", padx=14, pady=(0, 10))
         form.grid_columnconfigure(0, weight=1)
         form.grid_columnconfigure(1, weight=0)
-        form.grid_rowconfigure(7, weight=1)
+        form.grid_rowconfigure(5, weight=1)
 
         tk.Label(
             form,
@@ -648,6 +664,72 @@ class TemplatesView(ctk.CTkFrame):
             pady=5,
         ).pack(side="left", padx=(5, 0))
 
+        auto_box = tk.Frame(form, bg=card_bg)
+        auto_box.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(0, 7))
+        auto_box.grid_columnconfigure(0, weight=1)
+        auto_capture_row = tk.Frame(auto_box, bg=card_bg)
+        auto_capture_row.grid(row=0, column=0, sticky="ew")
+        self.auto_capture_var = BooleanVar(value=False)
+        self._checkbox(
+            auto_capture_row,
+            "Автоскриншот после применения",
+            self.auto_capture_var,
+            command=self._update_auto_capture_entry_state,
+        ).pack(side="left")
+        tk.Label(
+            auto_capture_row,
+            text="через",
+            bg=card_bg,
+            fg=COLORS["muted"],
+            font=font(9),
+        ).pack(side="left", padx=(8, 3))
+        self.auto_capture_delay_var = StringVar(value="3")
+        self.auto_capture_delay_entry = ctk.CTkEntry(
+            auto_capture_row,
+            textvariable=self.auto_capture_delay_var,
+            placeholder_text="3",
+            width=42,
+            height=26,
+            font=font(10),
+            fg_color=COLORS["card_hover"],
+            border_color=COLORS["stroke"],
+            text_color=COLORS["text"],
+            placeholder_text_color=COLORS["placeholder"],
+            justify="center",
+            state="disabled",
+        )
+        self.auto_capture_delay_entry.pack(side="left")
+        tk.Label(
+            auto_capture_row,
+            text="сек",
+            bg=card_bg,
+            fg=COLORS["muted"],
+            font=font(9),
+        ).pack(side="left", padx=(3, 4))
+        tk.Label(
+            auto_capture_row,
+            text="(0 — сразу)",
+            bg=card_bg,
+            fg=COLORS["muted_dark"],
+            font=font(8),
+        ).pack(side="left")
+        auto_group_row = tk.Frame(auto_box, bg=card_bg)
+        auto_group_row.grid(row=1, column=0, sticky="ew", pady=(3, 0))
+        self.auto_group_var = BooleanVar(value=False)
+        self._checkbox(
+            auto_group_row,
+            "Собрать набор после применения",
+            self.auto_group_var,
+            command=lambda: None,
+        ).pack(side="left")
+        tk.Label(
+            auto_group_row,
+            text="(после автоскриншота, если он включён)",
+            bg=card_bg,
+            fg=COLORS["muted_dark"],
+            font=font(8),
+        ).pack(side="left", padx=(6, 0))
+
         tk.Label(
             form,
             text="Текст шаблона (переносы строк сохраняются)",
@@ -655,7 +737,7 @@ class TemplatesView(ctk.CTkFrame):
             fg=COLORS["muted"],
             font=font(9),
             anchor="w",
-        ).grid(row=3, column=0, sticky="w")
+        ).grid(row=4, column=0, sticky="w")
         self.emoji_btn = FlatButton(
             form,
             text="😀 Смайлики",
@@ -668,7 +750,7 @@ class TemplatesView(ctk.CTkFrame):
             padx=8,
             pady=2,
         )
-        self.emoji_btn.grid(row=3, column=1, sticky="e", padx=(8, 0))
+        self.emoji_btn.grid(row=4, column=1, sticky="e", padx=(8, 0))
         # Текстовое поле с рамкой цвета темы.
         self.text_wrap = tk.Frame(
             form,
@@ -677,7 +759,7 @@ class TemplatesView(ctk.CTkFrame):
             highlightbackground=COLORS["stroke"],
             highlightcolor=COLORS["accent"],
         )
-        self.text_wrap.grid(row=7, column=0, columnspan=2, sticky="nsew", pady=(2, 8))
+        self.text_wrap.grid(row=5, column=0, columnspan=2, sticky="nsew", pady=(2, 8))
         self.text_wrap.grid_rowconfigure(0, weight=1)
         self.text_wrap.grid_columnconfigure(0, weight=1)
         self.text_edit = tk.Text(
@@ -700,7 +782,7 @@ class TemplatesView(ctk.CTkFrame):
         self.text_edit.grid(row=0, column=0, sticky="nsew")
 
         buttons = tk.Frame(form, bg=card_bg)
-        buttons.grid(row=8, column=0, columnspan=2, sticky="ew")
+        buttons.grid(row=6, column=0, columnspan=2, sticky="ew")
         self.save_btn = ctk.CTkButton(
             buttons,
             text="Добавить шаблон",
@@ -1304,6 +1386,34 @@ class TemplatesView(ctk.CTkFrame):
         )
         key_label.pack(side="left", padx=(0, 6))
         clickable.append(key_label)
+        if bool(getattr(tpl, "auto_capture", False)):
+            delay = int(getattr(tpl, "auto_capture_delay_seconds", 0) or 0)
+            delay_text = f"через {delay} с" if delay > 0 else "сразу"
+            auto_label = tk.Label(
+                meta,
+                text=f"📸 {delay_text}",
+                bg=COLORS["accent_soft"],
+                fg=COLORS["accent"],
+                font=font(8, "bold"),
+                padx=5,
+                pady=1,
+                cursor="hand2",
+            )
+            auto_label.pack(side="left", padx=(0, 5))
+            clickable.append(auto_label)
+        if bool(getattr(tpl, "auto_group", False)):
+            group_label = tk.Label(
+                meta,
+                text="📦 набор",
+                bg=COLORS["accent_soft"],
+                fg=COLORS["accent"],
+                font=font(8, "bold"),
+                padx=5,
+                pady=1,
+                cursor="hand2",
+            )
+            group_label.pack(side="left", padx=(0, 5))
+            clickable.append(group_label)
         # Превью — отдельной строкой под бейджами, чтобы не залезать под кнопки.
         preview_text = " ".join((tpl.text or "").split())
         if len(preview_text) > 34:
@@ -1712,6 +1822,13 @@ class TemplatesView(ctk.CTkFrame):
         except Exception:
             pass
         try:
+            self.auto_capture_var.set(False)
+            self.auto_capture_delay_var.set("3")
+            self.auto_group_var.set(False)
+            self._update_auto_capture_entry_state()
+        except Exception:
+            pass
+        try:
             self.text_edit.delete("1.0", "end")
             self.text_edit.mark_set("insert", "1.0")
         except Exception:
@@ -1738,6 +1855,21 @@ class TemplatesView(ctk.CTkFrame):
             self.group_entry.delete(0, "end")
             self.group_entry.insert(0, tpl.group)
             self.item_hotkey.set_value(tpl.hotkey, notify=False)
+            self.auto_capture_var.set(bool(getattr(tpl, "auto_capture", False)))
+            self.auto_capture_delay_var.set(
+                str(
+                    int(
+                        getattr(
+                            tpl,
+                            "auto_capture_delay_seconds",
+                            AUTO_CAPTURE_DELAY_DEFAULT,
+                        )
+                        or 0
+                    )
+                )
+            )
+            self.auto_group_var.set(bool(getattr(tpl, "auto_group", False)))
+            self._update_auto_capture_entry_state()
             self.text_edit.delete("1.0", "end")
             self.text_edit.insert("1.0", tpl.text)
             self.text_edit.mark_set("insert", "end-1c")
@@ -1810,14 +1942,48 @@ class TemplatesView(ctk.CTkFrame):
                 )
                 if not proceed:
                     return
+        auto_capture = bool(self.auto_capture_var.get())
+        auto_group = bool(self.auto_group_var.get())
+        raw_delay = self.auto_capture_delay_var.get().strip()
+        if not raw_delay:
+            auto_delay = AUTO_CAPTURE_DELAY_DEFAULT
+        else:
+            try:
+                auto_delay = int(raw_delay)
+            except ValueError:
+                auto_delay = None  # type: ignore[assignment]
+            if auto_delay is None or auto_delay < 0 or auto_delay > AUTO_CAPTURE_DELAY_MAX:
+                if auto_capture:
+                    messagebox.showwarning(
+                        "Задержка автоскриншота",
+                        f"Укажите целое число секунд от 0 до {AUTO_CAPTURE_DELAY_MAX}.",
+                        parent=parent,
+                    )
+                    return
+                auto_delay = AUTO_CAPTURE_DELAY_DEFAULT
         saved_new = False
         tpl = None
         if self._editing_id and self.store.get(self._editing_id):
             tpl = self.store.update(
-                self._editing_id, title=title, text=text, hotkey=hotkey, group=group
+                self._editing_id,
+                title=title,
+                text=text,
+                hotkey=hotkey,
+                group=group,
+                auto_capture=auto_capture,
+                auto_capture_delay_seconds=auto_delay,
+                auto_group=auto_group,
             )
         else:
-            tpl = self.store.add(title=title, text=text, hotkey=hotkey, group=group)
+            tpl = self.store.add(
+                title=title,
+                text=text,
+                hotkey=hotkey,
+                group=group,
+                auto_capture=auto_capture,
+                auto_capture_delay_seconds=auto_delay,
+                auto_group=auto_group,
+            )
             self._editing_id = None
             saved_new = True
         if tpl is None:

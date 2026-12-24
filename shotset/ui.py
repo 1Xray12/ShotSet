@@ -65,7 +65,7 @@ from .widgets import FlatButton, MiniCheck
 
 log = logging.getLogger(__name__)
 
-APP_VERSION = "3.8"
+APP_VERSION = "3.9"
 SIDEBAR_WIDTH = 258
 BUFFER_COLS = 4
 DETAIL_COLS = 3
@@ -125,6 +125,8 @@ class ShotSetApp(ctk.CTk):
         self.upload_progress: dict[str, tuple[int, int, str]] = {}
         self.capture_inflight = 0
         self.capture_errors = 0
+        self._capture_seq = 0
+        self._capture_meta: dict[int, dict] = {}
         self._hotkeys: GlobalHotkeyListener | None = None
         self._hotkey_errors: dict[str, int] = {}
         self._hotkey_parse_error: str | None = None
@@ -188,6 +190,13 @@ class ShotSetApp(ctk.CTk):
         self._template_timer_pending_title = ""
         self._template_timer_pending_category = ""
         self._template_paste_job = None
+        # Отложенные действия после применения шаблона (автоскриншот/сборка).
+        self._template_auto_job = None
+        self._template_auto_deadline: float | None = None
+        self._template_auto_title = ""
+        self._template_auto_template_id = ""
+        self._template_auto_capture = False
+        self._template_auto_group = False
         self._tray = None
         self._tray_balloon_shown = False
         self._drop_target: FileDropTarget | None = None
@@ -1955,8 +1964,11 @@ class ShotSetApp(ctk.CTk):
 
     # ------------------------------------------------------------------ actions
 
-    def start_capture(self) -> None:
+    def start_capture(self, *, auto_group: bool = False) -> None:
         self.capture_inflight += 1
+        self._capture_seq += 1
+        capture_id = self._capture_seq
+        self._capture_meta[capture_id] = {"auto_group": bool(auto_group)}
         self.set_status("Делаю скриншот…", "accent")
 
         def worker() -> None:
@@ -1964,9 +1976,9 @@ class ShotSetApp(ctk.CTk):
                 frame = self.capture_service.capture(self.config)
             except Exception as exc:
                 log.exception("Ошибка скриншота")
-                self.events.put(("capture_error", str(exc)))
+                self.events.put(("capture_error", str(exc), capture_id))
             else:
-                self.events.put(("captured", frame))
+                self.events.put(("captured", frame, capture_id))
 
         threading.Thread(target=worker, name="ShotSetCapture", daemon=True).start()
 
@@ -2549,6 +2561,7 @@ class ShotSetApp(ctk.CTk):
             )
         else:
             self._cancel_template_timer()
+        auto_note = self._schedule_template_auto(tpl, paste=paste)
         count = len(store.templates)
         pos, total = self._template_position(index)
         current_label = f"[{pos}/{total}] {tpl.title}"
@@ -2571,13 +2584,92 @@ class ShotSetApp(ctk.CTk):
                 if next_index != index and settings.switch_sound:
                     self._template_play_switch_sound()
                 self.set_status(
-                    f"Шаблон {current_label} {action}. "
+                    f"Шаблон {current_label} {action}.{auto_note} "
                     f"Следующий: {next_label}.",
                     "success",
                 )
                 return
         self._template_overlay(current_label, kind="success", duration_ms=1600)
-        self.set_status(f"Шаблон {current_label} {action}.", "success")
+        self.set_status(f"Шаблон {current_label} {action}.{auto_note}", "success")
+
+    # ------------------------------------------------------------------ template auto actions
+
+    def _cancel_template_auto(self) -> None:
+        job = self._template_auto_job
+        self._template_auto_job = None
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+        self._template_auto_deadline = None
+        self._template_auto_title = ""
+        self._template_auto_template_id = ""
+        self._template_auto_capture = False
+        self._template_auto_group = False
+
+    def _schedule_template_auto(self, tpl: TextTemplate, *, paste: bool = False) -> str:
+        """Запланировать автоскриншот и/или сборку набора после шаблона."""
+        # Любое новое применение шаблона отменяет прежнее отложенное действие:
+        # скриншот должен снимать результат последнего применённого шаблона.
+        self._cancel_template_auto()
+        auto_capture = bool(getattr(tpl, "auto_capture", False))
+        auto_group = bool(getattr(tpl, "auto_group", False))
+        if not auto_capture and not auto_group:
+            return ""
+        delay = 0
+        if auto_capture:
+            try:
+                delay = max(
+                    0,
+                    min(600, int(getattr(tpl, "auto_capture_delay_seconds", 3))),
+                )
+            except (TypeError, ValueError):
+                delay = 3
+        delay_ms = max(0, delay * 1000)
+        if auto_capture and delay_ms == 0 and paste:
+            # В режиме вставки Ctrl+V отправляется через ~70 мс; при нулевой
+            # задержке даём ему успеть сработать до скриншота.
+            delay_ms = 120
+        self._template_auto_deadline = time.monotonic() + delay_ms / 1000.0
+        self._template_auto_title = tpl.title
+        self._template_auto_template_id = tpl.id
+        self._template_auto_capture = auto_capture
+        self._template_auto_group = auto_group
+        try:
+            self._template_auto_job = self.after(
+                delay_ms, self._on_template_auto_due
+            )
+        except Exception:
+            log.exception("Не удалось запланировать действие после шаблона")
+            self._cancel_template_auto()
+            return ""
+        if auto_capture:
+            when = f"через {delay} с" if delay > 0 else "сразу"
+            if auto_group:
+                return f" Автоскриншот {when}, затем сборка набора."
+            return f" Автоскриншот {when}."
+        return " После применения набор будет собран."
+
+    def _on_template_auto_due(self) -> None:
+        self._template_auto_job = None
+        capture = self._template_auto_capture
+        group = self._template_auto_group
+        self._template_auto_deadline = None
+        self._template_auto_title = ""
+        self._template_auto_template_id = ""
+        self._template_auto_capture = False
+        self._template_auto_group = False
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        if capture:
+            self._template_overlay("📸 Автоскриншот", kind="info", duration_ms=1300)
+            self.start_capture(auto_group=group)
+        elif group:
+            self.group_all()
 
     def _schedule_ctrl_v(self, delay_ms: int = 70) -> None:
         self._cancel_pending_paste()
@@ -3592,6 +3684,12 @@ class ShotSetApp(ctk.CTk):
             self._update_hotkey_hint()
         elif kind == "captured":
             self.capture_inflight = max(0, self.capture_inflight - 1)
+            capture_id = event[2] if len(event) > 2 else None
+            meta = (
+                self._capture_meta.pop(capture_id, None)
+                if capture_id is not None
+                else None
+            )
             frame = event[1]
             self.library.add_capture(frame)
             self.buffer_selection.discard(frame.id)
@@ -3613,8 +3711,12 @@ class ShotSetApp(ctk.CTk):
             else:
                 self._refresh_content()
             self._update_stats()
+            if meta and meta.get("auto_group"):
+                self.group_all()
         elif kind == "capture_error":
             self.capture_inflight = max(0, self.capture_inflight - 1)
+            if len(event) > 2 and event[2] is not None:
+                self._capture_meta.pop(event[2], None)
             self.capture_errors += 1
             self.set_status(f"Ошибка скриншота: {event[1]}", "error")
             if self.capture_errors == 1:
@@ -3795,6 +3897,7 @@ class ShotSetApp(ctk.CTk):
                 self._closing = False
                 return
         try:
+            self._cancel_template_auto()
             self._cancel_template_timer(refresh=False)
             self._cancel_pending_paste()
             overlay = getattr(self, "_overlay", None)

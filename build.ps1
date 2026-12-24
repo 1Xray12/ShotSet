@@ -1,6 +1,6 @@
-# ShotSet 3.8 - build script (Windows)
+# ShotSet 3.9 - build script (Windows)
 # Usage: powershell -ExecutionPolicy Bypass -File .\build.ps1
-# Optional: -OutDir "C:\path\to\output" to put shotset-3.8.exe into another folder.
+# Optional: -OutDir "C:\path\to\output" to put shotset-3.9.exe into another folder.
 param(
     [string]$OutDir = ""
 )
@@ -44,8 +44,8 @@ New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 @'
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(3, 8, 0, 0),
-    prodvers=(3, 8, 0, 0),
+    filevers=(3, 9, 0, 0),
+    prodvers=(3, 9, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -60,11 +60,11 @@ VSVersionInfo(
         [
           StringStruct('CompanyName', 'ShotSet'),
           StringStruct('FileDescription', 'ShotSet - game screenshot reports and text templates'),
-          StringStruct('FileVersion', '3.8.0.0'),
+          StringStruct('FileVersion', '3.9.0.0'),
           StringStruct('InternalName', 'ShotSet'),
-          StringStruct('OriginalFilename', 'shotset-3.8.exe'),
-          StringStruct('ProductName', 'ShotSet 3.8'),
-          StringStruct('ProductVersion', '3.8.0.0')
+          StringStruct('OriginalFilename', 'shotset-3.9.exe'),
+          StringStruct('ProductName', 'ShotSet 3.9'),
+          StringStruct('ProductVersion', '3.9.0.0')
         ]
       )
     ]),
@@ -77,7 +77,7 @@ $assets = Join-Path $root "assets"
 Invoke-Py @(
     "-m", "PyInstaller",
     "--noconfirm", "--clean", "--onefile", "--windowed",
-    "--name", "shotset-3.8",
+    "--name", "shotset-3.9",
     "--icon", (Join-Path $assets "app.ico"),
     "--add-data", "$assets;assets",
     "--version-file", $versionFile,
@@ -87,7 +87,7 @@ Invoke-Py @(
     (Join-Path $root "main.py")
 )
 
-$out = Join-Path $distDir "shotset-3.8.exe"
+$out = Join-Path $distDir "shotset-3.9.exe"
 if (-not (Test-Path $out)) { throw "Build output not found: $out" }
 $hash = (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
 Write-Host ""
