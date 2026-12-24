@@ -65,7 +65,7 @@ from .widgets import FlatButton, MiniCheck
 
 log = logging.getLogger(__name__)
 
-APP_VERSION = "3.7"
+APP_VERSION = "3.8"
 SIDEBAR_WIDTH = 258
 BUFFER_COLS = 4
 DETAIL_COLS = 3

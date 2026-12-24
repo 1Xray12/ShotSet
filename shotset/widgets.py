@@ -257,17 +257,21 @@ def _physical_modifiers() -> set[str]:
 
 
 class HotkeyRecorder(tk.Frame):
-    """Поле записи горячей клавиши: клик — и нажмите своё сочетание.
+    """Поле записи горячей клавиши: клик — и введите нужные клавиши подряд.
 
     Принимает любые клавиши (буквы, цифры, F1–F24, цифровой блок,
     стрелки, знаки препинания, медиа-клавиши и т.д.) вместе с
-    модификаторами Ctrl / Shift / Alt / Win. Esc отменяет запись.
-    В режиме multiple=True (по умолчанию) каждое следующее нажатие
-    добавляет ещё одну клавишу к тому же действию; повтор уже
-    назначенной клавиши игнорируется.
+    модификаторами Ctrl / Shift / Alt / Win.
+
+    Один сеанс записи заменяет прежний набор новым: первая нажатая клавиша
+    начинает набор, каждая следующая добавляется к нему (например, F3,
+    затем Num6). Enter или клик в другое место сохраняет набранный набор,
+    Backspace убирает последнюю клавишу, Esc отменяет запись и возвращает
+    прежнее значение. Повтор уже введённой в этом сеансе клавиши
+    игнорируется. При multiple=False новая клавиша заменяет набор.
     """
 
-    IDLE_TEXT = "Нажмите сочетание…"
+    IDLE_TEXT = "Нажмите клавиши…"
     ERROR_TEXT = "Клавиша не поддерживается"
     EMPTY_TEXT = "Не назначена"
 
@@ -301,6 +305,11 @@ class HotkeyRecorder(tk.Frame):
         self._recording = False
         self._pressed_mods: set[str] = set()
         self._error_job = None
+        self._start_values: list[str] = list(self._values)
+        self._start_value = initial
+        self._session_touched = False
+        self._global_click_widget = None
+        self._global_click_id = None
         super().__init__(
             master,
             bg=COLORS["input"],
@@ -350,12 +359,20 @@ class HotkeyRecorder(tk.Frame):
         changed = normalized != self._value
         self._values = values
         self._value = normalized
-        self._stop_recording()
+        self._start_values = list(values)
+        self._start_value = normalized
+        was_recording = self._end_session()
+        self._show_value()
+        if was_recording:
+            self._notify_recording(False)
         if notify and changed and self._on_change is not None:
             self._on_change(normalized)
 
     def cancel(self) -> None:
-        self._stop_recording()
+        self._cancel_recording()
+
+    def commit(self) -> None:
+        self._commit_recording()
 
     @property
     def recording(self) -> bool:
@@ -369,16 +386,18 @@ class HotkeyRecorder(tk.Frame):
         except Exception:
             pass
 
+    def _apply_label(self, text: str, fg: str) -> None:
+        size = 10
+        if len(text) > 18:
+            size = 8
+        elif len(text) > 15:
+            size = 9
+        self._label.configure(text=text, fg=fg, font=font(size))
+
     def _show_value(self) -> None:
         try:
             if self._value:
-                text = self._value
-                size = 10
-                if len(text) > 18:
-                    size = 8
-                elif len(text) > 15:
-                    size = 9
-                self._label.configure(text=text, fg=COLORS["text"], font=font(size))
+                self._apply_label(self._value, COLORS["text"])
             else:
                 self._label.configure(
                     text=self.EMPTY_TEXT if self._allow_empty else "",
@@ -389,16 +408,24 @@ class HotkeyRecorder(tk.Frame):
         except Exception:
             pass
 
-    def _show_preview(self, mods: set[str]) -> None:
+    def _show_draft(self) -> None:
         if self._error_job is not None:
             return
-        ordered = [m for m in MODIFIER_ORDER if m in mods]
-        text = "+".join(ordered + ["…"]) if ordered else self.IDLE_TEXT
+        ordered = [m for m in MODIFIER_ORDER if m in self._pressed_mods]
+        if self._value:
+            text = self._value
+            if ordered:
+                text = f"{text}, {'+'.join(ordered)}+…"
+        else:
+            text = "+".join(ordered + ["…"]) if ordered else self.IDLE_TEXT
         try:
-            self._label.configure(text=text, fg=COLORS["accent"])
+            self._apply_label(text, COLORS["accent"])
             self._set_border(COLORS["accent"])
         except Exception:
             pass
+
+    def _show_preview(self, mods: set[str]) -> None:
+        self._show_draft()
 
     def _cancel_error(self) -> None:
         job = self._error_job
@@ -421,7 +448,7 @@ class HotkeyRecorder(tk.Frame):
     def _clear_error(self) -> None:
         self._error_job = None
         if self._recording:
-            self._show_preview(self._pressed_mods)
+            self._show_draft()
         else:
             self._show_value()
 
@@ -433,24 +460,91 @@ class HotkeyRecorder(tk.Frame):
             except Exception:
                 pass
 
-    def _start_recording(self) -> None:
-        if self._recording:
-            return
-        self._recording = True
-        self._pressed_mods.clear()
-        self._cancel_error()
-        self._show_preview(self._pressed_mods)
-        self._notify_recording(True)
+    def _bind_global_click(self) -> None:
+        self._unbind_global_click()
+        try:
+            top = self.winfo_toplevel()
+            self._global_click_widget = top
+            self._global_click_id = top.bind("<Button-1>", self._on_global_click, add="+")
+        except Exception:
+            self._global_click_widget = None
+            self._global_click_id = None
 
-    def _stop_recording(self) -> None:
+    def _unbind_global_click(self) -> None:
+        widget = self._global_click_widget
+        funcid = self._global_click_id
+        self._global_click_widget = None
+        self._global_click_id = None
+        if widget is not None and funcid:
+            try:
+                widget.unbind("<Button-1>", funcid)
+            except Exception:
+                pass
+
+    def _restore_start(self) -> None:
+        self._values = list(self._start_values)
+        self._value = self._start_value
+
+    def _end_session(self) -> bool:
         was_recording = self._recording
         self._recording = False
         self._pressed_mods.clear()
         self._cancel_error()
-        if was_recording or self._value or self._allow_empty:
-            self._show_value()
+        self._unbind_global_click()
+        self._session_touched = False
+        return was_recording
+
+    def _start_recording(self) -> None:
+        if self._recording:
+            return
+        self._start_values = list(self._values)
+        self._start_value = self._value
+        self._values = []
+        self._value = ""
+        self._session_touched = False
+        self._recording = True
+        self._pressed_mods.clear()
+        self._cancel_error()
+        self._bind_global_click()
+        self._show_draft()
+        self._notify_recording(True)
+
+    def _commit_recording(self) -> None:
+        if not self._recording:
+            return
+        touched = self._session_touched
+        start_text = self._start_value
+        if not touched:
+            self._restore_start()
+        value_text = self._value
+        was_recording = self._end_session()
+        self._show_value()
         if was_recording:
             self._notify_recording(False)
+        if touched and value_text != start_text and self._on_change is not None:
+            try:
+                self._on_change(value_text)
+            except Exception:
+                pass
+
+    def _cancel_recording(self) -> None:
+        if self._recording:
+            self._restore_start()
+            was_recording = self._end_session()
+            self._show_value()
+            if was_recording:
+                self._notify_recording(False)
+        else:
+            self._show_value()
+
+    def _on_global_click(self, event=None):
+        if not self._recording:
+            return None
+        widget = getattr(event, "widget", None)
+        if widget is self or widget is self._label:
+            return None
+        self._commit_recording()
+        return None
 
     def _on_click(self, _event=None):
         try:
@@ -462,13 +556,13 @@ class HotkeyRecorder(tk.Frame):
 
     def _on_focus_out(self, _event=None) -> None:
         if self._recording:
-            self._stop_recording()
+            self._commit_recording()
 
     def _on_destroy(self, event) -> None:
         if event.widget is self:
-            self._cancel_error()
-            if self._recording:
-                self._stop_recording()
+            was_recording = self._end_session()
+            if was_recording:
+                self._notify_recording(False)
 
     def _modifier_set(self, event) -> set[str]:
         mods = set(self._pressed_mods)
@@ -493,38 +587,43 @@ class HotkeyRecorder(tk.Frame):
         mod = _MODIFIER_KEYSYMS.get(keysym)
         if mod is not None:
             self._pressed_mods.add(mod)
-            self._show_preview(self._pressed_mods)
+            self._show_draft()
             return "break"
         if keysym in ("Escape", "Cancel"):
-            self._stop_recording()
+            self._cancel_recording()
+            return "break"
+        mods = self._modifier_set(event)
+        if keysym in ("Return", "KP_Enter") and not mods:
+            self._commit_recording()
+            return "break"
+        if keysym == "BackSpace" and not mods:
+            if self._values:
+                self._values = self._values[:-1]
+                self._value = format_hotkey_list(self._values)
+                self._session_touched = True
+                self._show_draft()
             return "break"
         key = key_from_event(event)
         if key is None:
             self._flash_error()
             return "break"
-        mods = self._modifier_set(event)
         combo = "+".join([m for m in MODIFIER_ORDER if m in mods] + [key])
         try:
             normalized = normalize_hotkey(combo)
         except ValueError:
             self._flash_error()
             return "break"
-        if self._multiple and normalized in self._values:
-            self._stop_recording()
+        if normalized in self._values:
+            self._show_draft()
             return "break"
         if self._multiple:
             new_values = list(self._values) + [normalized]
         else:
             new_values = [normalized]
-        value_text = format_hotkey_list(new_values)
         self._values = new_values
-        self._value = value_text
-        self._stop_recording()
-        if self._on_change is not None:
-            try:
-                self._on_change(value_text)
-            except Exception:
-                pass
+        self._value = format_hotkey_list(new_values)
+        self._session_touched = True
+        self._show_draft()
         return "break"
 
     def _on_key_release(self, event):
@@ -535,6 +634,6 @@ class HotkeyRecorder(tk.Frame):
         if mod is not None:
             self._pressed_mods.discard(mod)
             if self._error_job is None:
-                self._show_preview(self._pressed_mods)
+                self._show_draft()
             return "break"
         return "break"
